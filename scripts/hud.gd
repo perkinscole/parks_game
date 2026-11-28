@@ -7,6 +7,7 @@ signal tool_selected(tool)
 signal overlay_selected(mode: String)
 signal jump_to(tile: Vector2i)
 signal menu_action(what: String)
+signal office_action(what: String)
 
 const INK := Color("f2f6f8")
 const PANEL := Color("1c2e3b")
@@ -138,6 +139,12 @@ var card_desc: Label
 var card_chips: HBoxContainer
 var card_after: Label
 var issues_box: PanelContainer
+var _plan_only: Array[Control] = [] # shown only at the planning table
+var walk_ui: Control
+var walk_prompt: Label
+var office: Control
+var leave_btn: Button
+var _mode := "plan"
 var issues_list: VBoxContainer
 var _hover_tool = null
 var _card_tool = "none"
@@ -190,6 +197,7 @@ func setup(g: Game, f: Font) -> void:
 	_build_misc()
 	_build_guide()
 	_build_issues()
+	_build_walk()
 	game.toast.connect(_on_toast)
 	game.leveled.connect(_on_level)
 	_show_category(0)
@@ -358,6 +366,7 @@ func _build_top() -> void:
 	rail.offset_top = 58
 	rail.add_theme_constant_override("separation", 6)
 	root.add_child(rail)
+	_plan_only.append(rail)
 	var panels := [["Park", "star", "Park overview and what visitors are saying"], ["Wildlife", "sp_elk" if Icons.pic.has("sp_elk") else "leaf", "Wildlife, weather and what your researchers know"],
 		["Staff", "face_ranger" if Icons.pic.has("face_ranger") else "people", "Hire and manage staff"], ["Research", "b_research" if Icons.pic.has("b_research") else "flask", "Research and discoveries"],
 		["Grants", "check", "Grants"], ["Finances", "coin", "Entry fee, income and costs"]]
@@ -379,6 +388,8 @@ func _build_top() -> void:
 	sys.add_child(quality_box)
 	sys.add_child(_round_button("+", "Zoom in (scroll, pinch, or the + key)", func(): menu_action.emit("zoom_in"), 36.0))
 	sys.add_child(_round_button("-", "Zoom out (scroll, pinch, or the - key)", func(): menu_action.emit("zoom_out"), 36.0))
+	leave_btn = _button("Leave table", func(): office_action.emit("office"), "Step back from the planning table")
+	sys.add_child(leave_btn)
 	sys.add_child(_round_button("?", "Show the controls", func(): menu_action.emit("help"), 36.0))
 	# camera pad: hold a button to turn or tilt the view
 	var pad := GridContainer.new()
@@ -390,6 +401,7 @@ func _build_top() -> void:
 	pad.add_theme_constant_override("h_separation", 4)
 	pad.add_theme_constant_override("v_separation", 4)
 	root.add_child(pad)
+	_plan_only.append(pad)
 	var cells := [null, ["^", "Tilt up (R)", Vector2(0, 1)], null,
 		["<", "Turn left (Q, or right-drag / Alt-drag)", Vector2(-1, 0)], ["N", "Face north (Home)", Vector2.ZERO], [">", "Turn right (E)", Vector2(1, 0)],
 		null, ["v", "Tilt down (F)", Vector2(0, -1)], null]
@@ -1190,9 +1202,10 @@ func _update_objectives() -> void:
 			guide.visible = true
 			guide.set_meta("cat", steps[open_i][3])
 			_fit_guide()
-	if all_done:
+	if all_done or _mode != "plan":
 		objectives.visible = false
 		return
+	objectives.visible = true
 	for c in obj_box.get_children():
 		obj_box.remove_child(c)
 		c.queue_free()
@@ -1210,6 +1223,164 @@ func _update_objectives() -> void:
 			first_open = false
 		obj_box.add_child(h)
 	objectives.reset_size()
+
+
+# ------------------------------------------------------- on foot and in the office
+
+class OfficeRoom extends Control:
+	## The inside of the park office, drawn: log walls, a window on the park,
+	## the planning table and the boards on the wall.
+	func _draw() -> void:
+		var r := Rect2(Vector2.ZERO, size)
+		Art.grad(self, r, [0, 0, 1, 0, 1, 0.72, 0, 0.72], Color("6b4a2c"), Color("8a6238"))
+		for k in 9:
+			Art.line(self, r, 0.0, 0.08 * k, 1.0, 0.08 * k, Color(0, 0, 0, 0.18), 0.004)
+		Art.grad(self, r, [0, 0.72, 1, 0.72, 1, 1, 0, 1], Color("5a4630"), Color("3a2c1e"))
+		for k in 8:
+			Art.line(self, r, k / 7.0, 0.72, (k / 7.0 - 0.5) * 1.6 + 0.5, 1.0, Color(0, 0, 0, 0.22), 0.003)
+		# window with the mountains outside
+		Art.box(self, r, 0.4, 0.1, 0.62, 0.42, Color("3a2c1e"))
+		Art.grad(self, r, [0.41, 0.115, 0.61, 0.115, 0.61, 0.405, 0.41, 0.405], Color("7fb7e6"), Color("d7ecf7"))
+		Art.poly(self, r, [0.41, 0.405, 0.47, 0.24, 0.5, 0.3, 0.55, 0.2, 0.61, 0.33, 0.61, 0.405], Color("6f7f8f"))
+		Art.poly(self, r, [0.53, 0.25, 0.55, 0.2, 0.57, 0.25, 0.55, 0.27], Color("f1f4f6"))
+		Art.poly(self, r, [0.41, 0.405, 0.41, 0.35, 0.5, 0.37, 0.61, 0.34, 0.61, 0.405], Color("3f7a3a"))
+		Art.box(self, r, 0.508, 0.115, 0.512, 0.405, Color("3a2c1e"))
+		# planning table
+		Art.poly(self, r, [0.3, 0.62, 0.7, 0.62, 0.78, 0.8, 0.22, 0.8], Color("a9743f"))
+		Art.poly(self, r, [0.22, 0.8, 0.78, 0.8, 0.78, 0.84, 0.22, 0.84], Color("7d5230"))
+		Art.poly(self, r, [0.36, 0.64, 0.64, 0.64, 0.69, 0.77, 0.31, 0.77], Color("e9dfc2"))
+		Art.curve(self, r, [0.38, 0.74, 0.45, 0.68, 0.52, 0.72, 0.6, 0.66], Color("4a90d9"), 0.004)
+		Art.curve(self, r, [0.4, 0.67, 0.48, 0.7, 0.56, 0.75, 0.64, 0.72], Color("b0703a"), 0.003)
+		Art.poly(self, r, [0.5, 0.66, 0.53, 0.72, 0.47, 0.72], Color("7fae6a"))
+		# wildlife board, staff roster, grants, shelves
+		Art.box(self, r, 0.06, 0.12, 0.3, 0.46, Color("3a2c1e"))
+		Art.box(self, r, 0.07, 0.135, 0.29, 0.445, Color("c9b58a"))
+		for k in 6:
+			Art.box(self, r, 0.085 + (k % 3) * 0.068, 0.16 + (k / 3) * 0.14, 0.14 + (k % 3) * 0.068, 0.27 + (k / 3) * 0.14, [Color("f4efe0"), Color("dfe8d2"), Color("f4efe0"), Color("e6dcc4"), Color("f4efe0"), Color("dfe8d2")][k])
+		Art.box(self, r, 0.7, 0.12, 0.94, 0.46, Color("3a2c1e"))
+		Art.box(self, r, 0.71, 0.135, 0.93, 0.445, Color("2f4a3a"))
+		for k in 5:
+			Art.line(self, r, 0.73, 0.18 + k * 0.055, 0.91, 0.18 + k * 0.055, Color(1, 1, 1, 0.5), 0.003)
+		Art.box(self, r, 0.04, 0.56, 0.18, 0.84, Color("5a3d24"))
+		for k in 3:
+			Art.box(self, r, 0.05, 0.585 + k * 0.085, 0.17, 0.655 + k * 0.085, Color("7d5230"))
+			for j in 5:
+				Art.box(self, r, 0.056 + j * 0.022, 0.595 + k * 0.085, 0.074 + j * 0.022, 0.652 + k * 0.085, [Color("a94a37"), Color("3f6a8a"), Color("c9a23a"), Color("4f7a4a"), Color("7a4f8a")][j])
+		Art.box(self, r, 0.82, 0.56, 0.96, 0.84, Color("4a4d55"))
+		Art.box(self, r, 0.84, 0.6, 0.94, 0.7, Color("2e3038"))
+		Art.circ(self, Rect2(Art.P(r, 0.87, 0.73), Vector2(size.x * 0.04, size.x * 0.04)), 0.5, 0.5, 0.5, Color("c9a23a"))
+
+
+func _build_walk() -> void:
+	walk_ui = Control.new()
+	walk_ui.set_anchors_preset(Control.PRESET_FULL_RECT)
+	walk_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	walk_ui.visible = false
+	root.add_child(walk_ui)
+	var dot := ColorRect.new()
+	dot.color = Color(1, 1, 1, 0.8)
+	dot.set_anchors_preset(Control.PRESET_CENTER)
+	dot.offset_left = -2
+	dot.offset_top = -2
+	dot.offset_right = 2
+	dot.offset_bottom = 2
+	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	walk_ui.add_child(dot)
+	walk_prompt = _label("", 18, Color.WHITE)
+	walk_prompt.set_anchors_preset(Control.PRESET_CENTER)
+	walk_prompt.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	walk_prompt.offset_top = 40
+	walk_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	walk_prompt.add_theme_color_override("font_outline_color", Color(0.04, 0.08, 0.1, 0.95))
+	walk_prompt.add_theme_constant_override("outline_size", 8)
+	walk_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	walk_ui.add_child(walk_prompt)
+	var keys := _label("Click to look around   WASD walk   Shift run   E use   Esc free the mouse   Tab find the office", 13, Color(1, 1, 1, 0.85))
+	keys.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	keys.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	keys.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	keys.offset_bottom = -64
+	keys.add_theme_color_override("font_outline_color", Color(0.04, 0.08, 0.1, 0.9))
+	keys.add_theme_constant_override("outline_size", 6)
+	keys.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	walk_ui.add_child(keys)
+
+	# the office interior
+	office = Control.new()
+	office.set_anchors_preset(Control.PRESET_FULL_RECT)
+	office.visible = false
+	root.add_child(office)
+	var back := ColorRect.new()
+	back.color = Color(0.05, 0.04, 0.03, 0.9)
+	back.set_anchors_preset(Control.PRESET_FULL_RECT)
+	office.add_child(back)
+	var room := OfficeRoom.new()
+	room.set_anchors_preset(Control.PRESET_FULL_RECT)
+	room.offset_left = 110
+	room.offset_right = -110
+	room.offset_top = 56
+	room.offset_bottom = -70
+	room.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	office.add_child(room)
+	var title := _label("Park Office", 26, Color("f4e7c6"))
+	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	title.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	title.offset_top = 64
+	office.add_child(title)
+	# each part of the room is a place to look something up
+	var spots := [
+		["Planning table", "Lay out roads, trails and buildings on the map of what has been explored", 0.5, 0.86, "plan"],
+		["Wildlife board", "Field notes, species and weather", 0.18, 0.5, "Wildlife"],
+		["Staff roster", "Hire and manage rangers, maintenance and ecologists", 0.82, 0.5, "Staff"],
+		["Park report", "Visitors, level, rules and accessibility", 0.5, 0.47, "Park"],
+		["Research shelf", "Spend research on new techniques", 0.11, 0.9, "Research"],
+		["Safe and ledger", "Entry fee, income and costs", 0.89, 0.9, "Finances"],
+		["Grant letters", "Offers from foundations and agencies", 0.3, 0.9, "Grants"],
+		["Step outside", "Back out into the park", 0.72, 0.9, "leave"],
+	]
+	for sp in spots:
+		var what: String = sp[4]
+		var cb := func():
+			if what == "plan" or what == "leave":
+				office_action.emit(what)
+			else:
+				toggle_panel(what)
+		var b := _button(sp[0], cb, sp[1])
+		b.add_theme_font_size_override("font_size", 16)
+		b.custom_minimum_size = Vector2(150, 40)
+		if what == "plan":
+			b.add_theme_stylebox_override("normal", _sb(Color("2f86ad"), 8, Color.WHITE, 2, 8.0))
+		b.anchor_left = sp[2]
+		b.anchor_right = sp[2]
+		b.anchor_top = sp[3]
+		b.anchor_bottom = sp[3]
+		b.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		b.grow_vertical = Control.GROW_DIRECTION_BOTH
+		room.add_child(b)
+
+
+## "walk": out in the park on foot. "office": inside, choosing what to look at.
+## "plan": at the planning table, with the whole building interface.
+func set_mode(m: String) -> void:
+	_mode = m
+	var plan := m == "plan"
+	for c in _plan_only:
+		c.visible = plan
+	tool_wrap.visible = plan
+	for b in cat_buttons:
+		b.visible = plan
+	objectives.visible = plan
+	leave_btn.visible = plan
+	walk_ui.visible = m == "walk"
+	office.visible = m == "office"
+	if not plan:
+		select_tool(null)
+	if m == "walk" and side.visible:
+		toggle_panel(panel_id)
+	# the side panel has to sit above the office picture
+	if m == "office":
+		root.move_child(side, -1)
+	_update_objectives()
 
 
 # ------------------------------------------------------------------- issues
@@ -1438,7 +1609,8 @@ func start_story(summit: String, others: String) -> void:
 		["A new park", "After years of petitions and hearings, the country below %s has been set aside for good. There are no roads here yet, no trails and no rangers: only forest, river and rock%s. And you, its first Superintendent." % [summit, others]],
 		["Protect it and share it", "The job has two halves that pull against each other. People have to see this place before they will fight for it. But every road, car and bootprint changes what they came to see. Every choice you make here trades a little of one for the other."],
 		["What nobody knows yet", "Right now this land is a blank on the map. How many elk? Do wolves still hunt here? What is creeping in along the creek? You will not know until you build a Research Station and send ecologists out to look. The question mark by the leaf at the top left means just that: unknown."],
-		["Opening day", "I'm Juniper Hale. I have walked this ground for twenty years and I'll walk you through the first day. The highway runs along the southern boundary, where the marker is glowing. Let's bring a road in."],
+		["Your office", "I'm Juniper Hale. I have walked this ground for twenty years. That cabin just ahead is the Park Office: walk over (WASD, click to look around) and press E at the door. Inside is the planning table, where you lay out roads and trails, and the boards and books where you keep track of everything else."],
+		["The blank map", "One more thing. The planning map only shows what somebody has actually seen. Everything else is under cloud, and you cannot build on ground nobody has walked. So get out there. Every step you take, and every ranger and scientist you send out, pushes the unknown back a little."],
 	], true)
 
 

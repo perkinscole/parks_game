@@ -16,9 +16,9 @@ const OSTEP := 1 # grid spacing of that scenery
 const GW := World.W * SUB + 1
 const GH := World.H * SUB + 1
 const LIT := [D.B.VISITOR_CENTER, D.B.RANGER, D.B.RESEARCH, D.B.SNACK, D.B.CAMP, D.B.GATE, D.B.RESTROOM]
-const NO_FOUNDATION := [D.B.CALLBOX, D.B.HELIPAD, D.B.BIN, D.B.SIGN, D.B.PICNIC, D.B.TRAILHEAD, D.B.CRAG, D.B.GATE, D.B.CAMP]
+const NO_FOUNDATION := [D.B.TENT, D.B.RVPAD, D.B.FIRERING, D.B.CALLBOX, D.B.HELIPAD, D.B.BIN, D.B.SIGN, D.B.PICNIC, D.B.TRAILHEAD, D.B.CRAG, D.B.GATE, D.B.CAMP]
 # footprint width (in tiles) that supplied building models are scaled to
-const EXT_WIDTH := {D.B.BIKES: 0.8, D.B.SKI: 0.85, D.B.SNOWMOBILE: 0.9, D.B.KAYAK: 0.8, D.B.MARINA: 0.9, D.B.CALLBOX: 0.26, D.B.HUT: 0.82, D.B.SAR: 1.85, D.B.HELIPAD: 1.85, D.B.PICNIC: 0.42, D.B.TRAILHEAD: 0.36, D.B.HIDE: 0.62, D.B.RESTROOM: 0.8, D.B.SNACK: 0.72, D.B.GATE: 1.35,
+const EXT_WIDTH := {D.B.OFFICE: 0.9, D.B.BIKES: 0.8, D.B.SKI: 0.85, D.B.SNOWMOBILE: 0.9, D.B.KAYAK: 0.8, D.B.MARINA: 0.9, D.B.CALLBOX: 0.26, D.B.HUT: 0.82, D.B.SAR: 1.85, D.B.HELIPAD: 1.85, D.B.PICNIC: 0.42, D.B.TRAILHEAD: 0.36, D.B.HIDE: 0.62, D.B.RESTROOM: 0.8, D.B.SNACK: 0.72, D.B.GATE: 1.35,
 	D.B.OVERLOOK: 0.92, D.B.VISITOR_CENTER: 1.85, D.B.RANGER: 1.5, D.B.RESEARCH: 1.6, D.B.CAMP: 1.85, D.B.BIN: 0.3, D.B.SIGN: 0.2, D.B.CRAG: 0.9}
 const VEG := ["trunk", "leaf", "conifer", "conifer2", "rock", "rock2", "rock_red", "flower", "bush", "reed", "grass"]
 const HD := {"conifer": "conifer_hd", "conifer2": "conifer2_hd", "leaf": "leaf_hd"}
@@ -73,6 +73,9 @@ var _chs := PackedFloat32Array()
 var _tmp := PackedFloat32Array()
 var _lakes: MeshInstance3D
 var falls_mat: ShaderMaterial
+var shroud: MeshInstance3D
+var seen_img: Image
+var seen_tex: ImageTexture
 var _lights: Array[OmniLight3D] = []
 var _orchid_tiles: Array[Vector2i] = []
 var _outer_trees: Array = []
@@ -239,6 +242,20 @@ func setup(w: World, f: Font) -> void:
 	_build_entrance_marker()
 	world.changed.connect(_on_changed)
 	world.reshaped.connect(_on_reshaped)
+	# cloud over the unexplored land (shown from the planning table)
+	seen_img = Image.create_from_data(World.W, World.H, false, Image.FORMAT_R8, world.seen)
+	seen_tex = ImageTexture.create_from_image(seen_img)
+	var sm := ShaderMaterial.new()
+	sm.shader = load("res://shaders/shroud.gdshader")
+	sm.set_shader_parameter("seen_tex", seen_tex)
+	sm.set_shader_parameter("noise_tex", ground.get_shader_parameter("noise_tex"))
+	sm.set_shader_parameter("map_size", Vector2(World.W, World.H))
+	shroud = MeshInstance3D.new()
+	shroud.mesh = _shroud_mesh()
+	shroud.material_override = sm
+	shroud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shroud.visible = false
+	add_child(shroud)
 	# build everything up front so the first frame is complete
 	while not _veg_dirty.is_empty():
 		_process(0.0)
@@ -337,6 +354,40 @@ func print_budget() -> void:
 			tot[name] = e
 	for name in tot:
 		print("budget %-12s instances %7d  tris each %5d  total %6dk" % [name, tot[name][0], tot[name][2], tot[name][1] / 1000])
+
+
+## A sheet that rides a little above the land and everything growing on it.
+func _shroud_mesh() -> ArrayMesh:
+	var step := 4
+	var cols := World.W / step + 1
+	var rows := World.H / step + 1
+	var verts := PackedVector3Array()
+	var idx := PackedInt32Array()
+	for r in rows:
+		for c in cols:
+			var top := 0.0
+			for dy in range(-step, step + 1, 2):
+				for dx in range(-step, step + 1, 2):
+					top = maxf(top, top_at(clampf(c * step + dx, 0.0, World.W - 1.0), clampf(r * step + dy, 0.0, World.H - 1.0)))
+			verts.append(Vector3(c * step, top + 3.2, r * step))
+	for r in rows - 1:
+		for c in cols - 1:
+			var a := r * cols + c
+			idx.append_array([a, a + 1, a + cols + 1, a, a + cols + 1, a + cols])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return mesh
+
+
+## Call when exploring has uncovered new ground.
+func refresh_seen() -> void:
+	world.seen_dirty = false
+	seen_img.set_data(World.W, World.H, false, Image.FORMAT_R8, world.seen)
+	seen_tex.update(seen_img)
 
 
 ## Grass blades are the first thing to drop on slower machines.
@@ -1315,7 +1366,7 @@ func _sync_structures() -> void:
 			top = maxf(top, world.wlevel[World.ti(st)] + DECK)
 		holder.position = Vector3(cxp, top + 0.03, czp)
 		var mi := MeshInstance3D.new()
-		var ext := Models.external(str(D.B.keys()[kind]).to_lower())
+		var ext := Models.external("hut" if kind == D.B.OFFICE else str(D.B.keys()[kind]).to_lower())
 		mi.mesh = ext if ext != null else Models.structure(kind)
 		if ext == null:
 			mi.material_override = mat

@@ -23,7 +23,9 @@ var disturb := PackedFloat32Array()
 var trail_grade := PackedByteArray() # 0 rough path, 1 graded trail, 2 built trail
 var call_cover := PackedByteArray()
 var accessible := PackedByteArray() # walkable tiles a wheelchair or stroller can reach from the parking
-var water_trail_ok := false # set only while a dock is being laid
+var water_trail_ok := false
+var seen := PackedByteArray() # 255 where the land has been explored, 0 where it is still unknown
+var seen_dirty := true # set only while a dock is being laid
 var hut_cover := PackedByteArray()
 var quality := PackedFloat32Array()
 var park_used := PackedByteArray()
@@ -112,6 +114,8 @@ func generate(seed_val: int) -> void:
 	trail_grade.resize(n); trail_grade.fill(1)
 	call_cover.resize(n)
 	accessible.resize(n)
+	seen.resize(n)
+	seen.fill(0)
 	hut_cover.resize(n)
 	quality.resize(n); quality.fill(0.0)
 	rare.resize(n); rare.fill(0.0)
@@ -705,6 +709,17 @@ func can_build(kind: int, t: Vector2i) -> String:
 				if b != D.B.NONE: return "Occupied"
 				if ter == D.T.DEEP: return "Water is too deep"
 				if is_water(ter) and not water_trail_ok: return "Paths can't cross water: build a Dock"
+			D.B.RVPAD:
+				if b != D.B.NONE: return "Occupied"
+				if is_water(ter): return "Can't build on water"
+				var by_road := false
+				for d in DIRS:
+					if inb(c.x + d.x, c.y + d.y) and build[idx(c.x + d.x, c.y + d.y)] == D.B.ROAD:
+						by_road = true
+				if not by_road: return "Must be beside a road"
+			D.B.TENT, D.B.FIRERING, D.B.OFFICE:
+				if b != D.B.NONE: return "Occupied"
+				if is_water(ter): return "Can't build on water"
 			D.B.KAYAK, D.B.MARINA:
 				if b != D.B.NONE: return "Occupied"
 				if is_water(ter): return "Stands on the shore, not in the water"
@@ -781,7 +796,7 @@ func place(kind: int, t: Vector2i) -> int:
 func remove(t: Vector2i) -> int:
 	var i := ti(t)
 	var kind := build[i]
-	if kind == D.B.NONE or t == entry:
+	if kind == D.B.NONE or t == entry or kind == D.B.OFFICE:
 		return D.B.NONE
 	if kind == D.B.PARKING and park_used[i] > 0:
 		return D.B.NONE
@@ -979,6 +994,72 @@ func bike_tiles() -> Array:
 		if gr == 3: paved += 1
 		elif gr == 4: single += 1
 	return [paved, single]
+
+
+## Marks the land within `radius` tiles as explored. True if anything was new.
+func reveal(c: Vector2i, radius: float) -> bool:
+	var r := int(ceil(radius))
+	var any := false
+	for dy in range(-r, r + 1):
+		for dx in range(-r, r + 1):
+			if dx * dx + dy * dy <= radius * radius and inb(c.x + dx, c.y + dy):
+				var j := idx(c.x + dx, c.y + dy)
+				if seen[j] == 0:
+					seen[j] = 255
+					any = true
+	if any:
+		seen_dirty = true
+	return any
+
+
+func office() -> Dictionary:
+	for s in structures.values():
+		if s.kind == D.B.OFFICE:
+			return s
+	return {}
+
+
+## The park office is there from the first day, a short walk in from the highway.
+func place_office() -> void:
+	if not office().is_empty():
+		return
+	for r in range(2, 12):
+		for dy in range(-r - 3, -1):
+			for dx in [r, -r]:
+				var t: Vector2i = entry + Vector2i(dx, dy)
+				if inb(t.x, t.y) and can_build(D.B.OFFICE, t) == "" and terrain[ti(t)] != D.T.ROCK and terrain[ti(t)] != D.T.PEAK:
+					trees[ti(t)] = 0
+					place(D.B.OFFICE, t)
+					return
+
+
+## What a campground offers, from the sites laid out around its office:
+## [tent sites, RV pads, fire rings, crowding 0..1]
+func camp_layout(s: Dictionary) -> Array:
+	var c: Vector2i = s.tile
+	var sites: Array[Vector2i] = []
+	var tents := 0
+	var rvs := 0
+	var rings := 0
+	for o in structures.values():
+		if Vector2(Vector2i(o.tile) - c).length() > 7.5:
+			continue
+		match o.kind:
+			D.B.TENT:
+				tents += 1
+				sites.append(o.tile)
+			D.B.RVPAD:
+				rvs += 1
+				sites.append(o.tile)
+			D.B.FIRERING: rings += 1
+	# sites jammed side by side have no privacy
+	var tight := 0
+	for a in sites:
+		for b in sites:
+			if a != b and absi(a.x - b.x) <= 1 and absi(a.y - b.y) <= 1:
+				tight += 1
+				break
+	return [tents, rvs, rings, float(tight) / maxf(1.0, sites.size())]
 
 
 func dock_count() -> int:

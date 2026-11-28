@@ -392,7 +392,7 @@ func _apply_visit(gr: Group, s: Dictionary) -> void:
 	var def: Dictionary = D.BUILD[s.kind]
 	var i := World.ti(gr.cur)
 	var litter_p := 0.0
-	if def.has("cap") and s.visitors > def.cap:
+	if def.has("cap") and s.visitors > int(s.get("cap", def.cap)):
 		gr.sat -= 4.0
 		_think(gr, "%s was too crowded" % s.name)
 	match s.kind:
@@ -414,7 +414,8 @@ func _apply_visit(gr: Group, s: Dictionary) -> void:
 			litter_p = 0.45
 		D.B.CAMP:
 			gr.sat += 8.0 + 14.0 * q
-			g.add_money(28.0, "Camping fees")
+			g.add_money(float(s.get("fee", 28.0)) * maxf(1.0, gr.n * 0.5), "Camping fees")
+			if s.get("cap", 16) <= 4: _think(gr, "The campground had hardly any sites")
 			litter_p = 0.3
 			if q > 0.8: _think(gr, "Camping under the stars was magical")
 		D.B.CRAG:

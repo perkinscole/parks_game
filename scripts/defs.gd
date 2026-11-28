@@ -14,7 +14,7 @@ enum T { DEEP, WATER, SAND, GRASS, MEADOW, FOREST, ROCK, PEAK }
 enum B {
 	NONE, ROAD, TRAIL, PARKING, GATE, VISITOR_CENTER, RESTROOM, BIN, OVERLOOK,
 	PICNIC, CAMP, SNACK, RANGER, RESEARCH, CRAG, SIGN, HIDE, TRAILHEAD,
-	CALLBOX, HUT, SAR, HELIPAD, KAYAK, MARINA, BIKES, SKI, SNOWMOBILE
+	CALLBOX, HUT, SAR, HELIPAD, KAYAK, MARINA, BIKES, SKI, SNOWMOBILE, OFFICE, TENT, RVPAD, FIRERING
 }
 
 # The park grows through four levels. Each one opens more to build, and each
@@ -54,7 +54,7 @@ const BUILD := {
 	B.PICNIC: {name = "Picnic Area", cost = 350, upkeep = 4, size = Vector2i(1, 1), dist = 2, str = 0.25, cap = 16,
 		desc = "Tables in the shade. Families love them. Put a bin nearby!"},
 	B.CAMP: {level = 2, name = "Campground", cost = 2500, upkeep = 20, size = Vector2i(2, 2), dist = 4, str = 0.5, cap = 16,
-		desc = "Campers pay a nightly fee. Best somewhere pretty and away from roads."},
+		desc = "The check-in office of a campground. On its own it sleeps only a few; lay out Tent Sites, RV Pads and Fire Rings within 7 tiles to design the rest. Best somewhere pretty and away from roads."},
 	B.SNACK: {level = 2, name = "Snack Shack", cost = 1800, upkeep = 25, size = Vector2i(1, 1), dist = 2, str = 0.35, cap = 12,
 		desc = "Sells food and drinks. Good income, but creates a lot of litter."},
 	B.RANGER: {name = "Ranger Station", cost = 3000, upkeep = 30, size = Vector2i(2, 2), dist = 3, str = 0.4,
@@ -75,6 +75,14 @@ const BUILD := {
 		desc = "A trained team with a truck and litters. Sent to serious emergencies up to 60 tiles away, much faster than a ranger on foot. One call-out at a time."},
 	B.HELIPAD: {name = "Rescue Helipad", cost = 15000, upkeep = 140, size = Vector2i(2, 2), dist = 6, str = 0.8, level = 4,
 		desc = "A helicopter reaches anywhere in the park in moments and saves lives nothing else can. Each flight costs $600, and the noise empties the sky of eagles."},
+	B.OFFICE: {name = "Park Office", cost = 0, upkeep = 0, size = Vector2i(1, 1), dist = 1, str = 0.15,
+		desc = "Your office. Walk in to use the planning table, read the wildlife board and go through the books."},
+	B.TENT: {name = "Tent Site", cost = 150, upkeep = 1, size = Vector2i(1, 1), dist = 1, str = 0.15, level = 2,
+		desc = "A levelled pad for one tent. Each site within 7 tiles of a Campground office lets 3 more people stay. Campers pay more for sites with space and trees between them."},
+	B.RVPAD: {name = "RV Pad", cost = 450, upkeep = 3, size = Vector2i(1, 1), dist = 2, str = 0.3, level = 3,
+		desc = "A gravel pad with a power hookup, beside a road. Sleeps 4 and earns the most per night, but generators hum all evening and the gravel is hard on the ground."},
+	B.FIRERING: {name = "Fire Ring", cost = 60, upkeep = 0, size = Vector2i(1, 1), dist = 1, str = 0.1, level = 2,
+		desc = "A stone ring for campfires. Campers love them and pay more. In a drought, every ring is a wildfire waiting for a careless night."},
 	B.BIKES: {name = "Bike Rental", cost = 1600, upkeep = 14, size = Vector2i(1, 1), dist = 2, str = 0.25, cap = 12, level = 2,
 		desc = "Bikes and helmets by the day. Worth as much as the riding you offer: lay Bike Path and Mountain Bike Trail for riders to use. Brings cyclists to the park."},
 	B.SKI: {name = "Nordic Ski Center", cost = 2200, upkeep = 16, size = Vector2i(1, 1), dist = 2, str = 0.25, cap = 14, level = 2, season = 3,
@@ -92,7 +100,8 @@ const BUILD := {
 const CATEGORIES := [
 	{id = "paths", name = "Roads & Trails", tools = [B.ROAD, "path", B.TRAIL, "steps", "switchback", B.PARKING, B.GATE]},
 	{id = "facilities", name = "Facilities", tools = [B.VISITOR_CENTER, B.RESTROOM, B.BIN, B.SNACK, B.SIGN, B.TRAILHEAD]},
-	{id = "attractions", name = "Attractions", tools = [B.OVERLOOK, B.PICNIC, B.CAMP, B.CRAG, B.HIDE]},
+	{id = "attractions", name = "Attractions", tools = [B.OVERLOOK, B.PICNIC, B.CRAG, B.HIDE]},
+	{id = "camp", name = "Camping", tools = [B.CAMP, B.TENT, B.RVPAD, B.FIRERING]},
 	{id = "ops", name = "Operations", tools = [B.RANGER, B.RESEARCH, B.CALLBOX, B.HUT, B.SAR, B.HELIPAD]},
 	{id = "land", name = "Land", tools = ["bulldoze", "plant", "weed"]},
 	{id = "sport", name = "Sport", tools = [B.BIKES, "bikepath", "mtb", B.SKI, B.SNOWMOBILE]},
@@ -126,6 +135,7 @@ const EFFECTS := {
 	B.TRAILHEAD: [1, 0, 1, 0, 0],
 	B.CALLBOX: [0, 0, 1, 0, 0], B.HUT: [1, -1, 2, 0, 0], B.SAR: [0, -1, 2, 0, 0], B.HELIPAD: [0, -2, 2, 0, 0],
 	B.KAYAK: [1, 0, 0, 1, 0], B.MARINA: [1, -2, 0, 2, 0], "dock": [1, -1, 1, 0, 0],
+	B.TENT: [1, -1, 0, 1, 0], B.RVPAD: [1, -1, 0, 2, 0], B.FIRERING: [1, -1, -1, 1, 0],
 	B.BIKES: [1, 0, 0, 1, 0], B.SKI: [2, 0, 0, 1, 0], B.SNOWMOBILE: [1, -2, -1, 2, 0], "bikepath": [1, -1, 1, 0, 0], "mtb": [1, -1, -1, 0, 0],
 	"path": [1, 0, -1, 0, 0], "steps": [1, -1, 2, 0, 0],
 	"switchback": [1, -1, 1, 0, 0], "bulldoze": [0, 1, 0, 0, 0], "plant": [0, 2, 0, 0, 0], "weed": [0, 2, 0, 0, 0],

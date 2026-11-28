@@ -186,7 +186,27 @@ static func structure(kind: int) -> ArrayMesh:
 			m.block(V(0, 0.42, 0.105), V(0.12, 0.08, 0.01), Color("2e2e2e"))
 			m.block(V(0, 0.62, 0), V(0.3, 0.02, 0.2), Color("2a3f66"))
 			m.block(V(0, 0.66, 0), V(0.03, 0.12, 0.03), Color("d9534f"))
-		D.B.HUT:
+		D.B.TENT:
+			m.block(V(0, 0, 0), V(0.7, 0.02, 0.7), Color("9a8a66"))
+			m.gable(V(-0.05, 0.02, 0), V(0.42, 0.26, 0.5), Color("e8843a"), false)
+			m.block(V(0.24, 0.02, 0.2), V(0.16, 0.1, 0.08), WOOD)
+		D.B.RVPAD:
+			m.block(V(0, 0, 0), V(0.86, 0.02, 0.86), Color("8f8b82"))
+			m.block(V(0, 0.08, 0), V(0.36, 0.3, 0.74), Color("f1f1ee"))
+			m.block(V(0, 0.2, 0.0), V(0.37, 0.07, 0.6), Color("4a90d9"))
+			m.block(V(0, 0.3, 0.3), V(0.3, 0.05, 0.1), Color("9fd7f2"))
+			for wz in [-0.24, 0.24]:
+				m.cyl(V(-0.18, 0.02, wz), 0.06, 0.04, 8, Color("2e2e2e"))
+				m.cyl(V(0.18, 0.02, wz), 0.06, 0.04, 8, Color("2e2e2e"))
+			m.block(V(0.36, 0.02, -0.3), V(0.06, 0.26, 0.06), Color("5a5d64"))
+		D.B.FIRERING:
+			for k in 8:
+				var a := k * TAU / 8.0
+				m.blob(V(cos(a) * 0.14, 0.03, sin(a) * 0.14), V(0.05, 0.04, 0.05), Color("8a8e96"))
+			m.blob(V(0, 0.04, 0), V(0.08, 0.03, 0.08), Color("2a2523"))
+			m.block(V(0.3, 0, 0), V(0.08, 0.08, 0.3), WOOD_D)
+			m.block(V(-0.3, 0, 0), V(0.08, 0.08, 0.3), WOOD_D)
+		D.B.HUT, D.B.OFFICE:
 			m.block(V(0, 0, 0), V(0.72, 0.1, 0.6), Color("7b7f87"))
 			m.block(V(0, 0.1, 0), V(0.62, 0.3, 0.5), WOOD)
 			m.gable(V(0, 0.4, 0), V(0.78, 0.3, 0.64), Color("5a6b4a"))

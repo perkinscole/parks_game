@@ -47,6 +47,14 @@ var drag_start := Vector2i(-1, -1)
 var dragging := false
 var orbiting := false
 var mid_pan := false
+# on foot
+var mode := "plan" # "walk", "office" or "plan"
+var player := Vector3.ZERO
+var p_yaw := 0.0
+var p_pitch := 0.0
+var _reveal_timer := 0.0
+var _use = null # what E would act on right now
+var _drag_path: Array[Vector2i] = []
 var sculpting := false
 var brush := 2.5
 var _level_h := 0.0
@@ -301,6 +309,7 @@ func start_game(seed_val: int, save: Dictionary) -> void:
 	hud.overlay_selected.connect(_set_overlay)
 	hud.jump_to.connect(func(t): target = Vector3(t.x + 0.5, 0, t.y + 0.5))
 	hud.menu_action.connect(_on_menu_action)
+	hud.office_action.connect(_on_office_action)
 	zoom_goal = dist
 	_apply_quality(_load_quality())
 	hud.set_quality(quality)
@@ -317,7 +326,21 @@ func start_game(seed_val: int, save: Dictionary) -> void:
 			hud.start_story(summit, (", " + " and ".join(others)) if not others.is_empty() else "")
 	else:
 		game.say("Welcome back. The park reopens this morning.", "good")
-	game.say("Camera: drag to move, right-drag (or Alt-drag) to orbit, scroll or pinch to zoom. Keys: WASD move, Q/E turn, R/F tilt, +/- zoom. Trees turn see-through while you build; hold T to see through them any time.", "info")
+	# every park has its office from the first morning
+	world.place_office()
+	world.reveal(world.entry, 16.0)
+	world.rebuild_nav()
+	if args.is_empty() or args.has("walk"):
+		_stand_at_office()
+		set_mode("walk")
+		game.say("You are on foot. Click to look around, WASD to walk, Shift to run. Walk up to the Park Office and press E to plan the park.", "info")
+	else:
+		# developer runs start at the planning table with the whole map known
+		if not args.has("fog"):
+			world.seen.fill(255)
+			world.seen_dirty = true
+		hud.set_mode("plan")
+		land.shroud.visible = args.has("fog")
 
 	_dev_hooks(args)
 
@@ -394,6 +417,16 @@ func _flat_mesh_instance() -> MeshInstance3D:
 # -------------------------------------------------------------------- camera
 
 func _update_camera() -> void:
+	if mode != "plan":
+		cam.fov = 72.0
+		cam.near = 0.02
+		cam.position = player
+		cam.rotation = Vector3(p_pitch, p_yaw, 0.0)
+		target = Vector3(player.x, 0.0, player.z)
+		_s_target = target
+		return
+	cam.fov = 48.0
+	cam.near = 0.3
 	target.x = clampf(target.x, 0.0, World.W)
 	target.z = clampf(target.z, 0.0, World.H)
 	var ground_y := land.top_at(target.x, target.z)
@@ -511,6 +544,117 @@ func _update_sky() -> void:
 	land.climate = game.climate
 
 
+# ------------------------------------------------------------------ on foot
+
+func set_mode(m: String) -> void:
+	mode = m
+	hud.set_mode(m)
+	land.shroud.visible = m == "plan"
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	dragging = false
+	if m == "plan":
+		var o: Dictionary = world.office()
+		if not o.is_empty():
+			target = Vector3(o.tile.x + 0.5, 0, o.tile.y - 4.0)
+		yaw = 0.0
+		pitch = 0.75
+		dist = 34.0
+		zoom_goal = 34.0
+		_s_ready = false
+	elif m == "walk":
+		hud.walk_prompt.text = ""
+
+
+## Puts you on your feet outside the office door (or at the park entrance).
+func _stand_at_office() -> void:
+	var o: Dictionary = world.office()
+	var at := Vector2(world.entry.x + 0.5, world.entry.y - 1.5)
+	if not o.is_empty():
+		at = Vector2(o.tile.x + 0.5, o.tile.y + 1.9)
+		p_yaw = 0.0
+	player = Vector3(at.x, land.surface_at(at.x, at.y) + 0.2, at.y)
+	p_pitch = 0.0
+	if o.is_empty():
+		p_yaw = 0.0
+	world.reveal(Vector2i(int(at.x), int(at.y)), 16.0)
+
+
+func _walk_step(delta: float) -> void:
+	var fwd := Vector3(-sin(p_yaw), 0, -cos(p_yaw))
+	var right := Vector3(cos(p_yaw), 0, -sin(p_yaw))
+	var want := Vector3.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): want += fwd
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): want -= fwd
+	if Input.is_key_pressed(KEY_D): want += right
+	if Input.is_key_pressed(KEY_A): want -= right
+	if Input.is_key_pressed(KEY_LEFT): p_yaw += delta * 1.8
+	if Input.is_key_pressed(KEY_RIGHT): p_yaw -= delta * 1.8
+	if want != Vector3.ZERO:
+		var pace := 2.6 if Input.is_key_pressed(KEY_SHIFT) else 1.1
+		var next := player + want.normalized() * pace * delta
+		next.x = clampf(next.x, 0.5, World.W - 0.5)
+		next.z = clampf(next.z, 0.5, World.H - 0.5)
+		# uphill is slower; open water stops you unless there is a deck across it
+		var rise := land.surface_at(next.x, next.z) - land.surface_at(player.x, player.z)
+		if rise > 0.0:
+			next = player + (next - player) / (1.0 + rise * 30.0)
+		var ti := World.idx(clampi(int(next.x), 0, World.W - 1), clampi(int(next.z), 0, World.H - 1))
+		var wet: bool = world.wlevel[ti] != World.NO_WATER and world.build[ti] == D.B.NONE and land.water_at(next.x, next.z) - land.height_at(next.x, next.z) > 0.12
+		if not wet:
+			player.x = next.x
+			player.z = next.z
+	var floor_y := maxf(land.surface_at(player.x, player.z), land.water_at(player.x, player.z) - 0.05)
+	player.y = lerpf(player.y, floor_y + 0.2, clampf(delta * 14.0, 0.0, 1.0))
+	# what is in reach?
+	_use = null
+	var prompt := ""
+	var me := Vector2(player.x, player.z)
+	var o: Dictionary = world.office()
+	if not o.is_empty() and me.distance_to(Vector2(o.tile.x + 0.5, o.tile.y + 0.5)) < 1.8:
+		_use = "office"
+		prompt = "E   Go into the Park Office"
+	for inc in game.staffing.incidents:
+		if me.distance_to(Vector2(inc.tile.x + 0.5, inc.tile.y + 0.5)) < 1.6:
+			_use = inc
+			prompt = "E   Help: %s" % inc.title.to_lower()
+	if _use == null:
+		var here := Vector2i(int(player.x), int(player.z))
+		for d in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var q: Vector2i = here + d
+			if World.inb(q.x, q.y) and world.litter[World.ti(q)] > 0:
+				_use = q
+				prompt = "E   Pick up litter"
+				break
+	hud.walk_prompt.text = prompt
+
+
+func _use_thing() -> void:
+	if _use == null:
+		return
+	if _use is String:
+		set_mode("office")
+	elif _use is Vector2i:
+		world.clear_litter(_use)
+		game.say("You picked up the litter.", "good")
+	else:
+		var inc = _use
+		if inc in game.staffing.incidents:
+			inc.group.last_thought = "The superintendent came out to help us in person"
+			game.comment("A ranger helped us when we were in trouble")
+			game.say("You reached them in time: %s. Everyone is safe." % inc.title.to_lower(), "good", inc.tile)
+			game.staffing._close(inc, false)
+	_use = null
+
+
+func _on_office_action(what: String) -> void:
+	match what:
+		"plan": set_mode("plan")
+		"office": set_mode("office")
+		"leave":
+			_stand_at_office()
+			set_mode("walk")
+
+
 func _pan(screen_delta: Vector2) -> void:
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
@@ -555,6 +699,24 @@ func _update_hover() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if game == null:
+		return
+	if mode != "plan":
+		if mode == "walk":
+			if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			elif event is InputEventKey and event.pressed and not event.echo:
+				match event.keycode:
+					KEY_ESCAPE: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+					KEY_E, KEY_ENTER: _use_thing()
+					KEY_TAB:
+						var o: Dictionary = world.office()
+						if not o.is_empty():
+							var to := Vector2(o.tile.x + 0.5 - player.x, o.tile.y + 0.5 - player.z)
+							p_yaw = atan2(-to.x, -to.y)
+							game.say("The Park Office is %d paces that way." % int(to.length() * 8.0), "info")
+					KEY_SPACE: hud.set_speed(0 if game.speed > 0 else 1)
+		elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			set_mode("walk")
 		return
 	# trackpads: pinch to zoom, two-finger scroll to zoom as well
 	if event is InputEventMagnifyGesture:
@@ -605,6 +767,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						dragging = true
 						drag_start = hover
+						_drag_path = [hover] as Array[Vector2i]
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_SPACE: hud.set_speed(0 if game.speed > 0 else 1)
@@ -627,6 +790,13 @@ func _unhandled_input(event: InputEvent) -> void:
 ## ends up over the UI.
 func _input(event: InputEvent) -> void:
 	if game == null:
+		return
+	if mode == "walk":
+		if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			p_yaw -= event.relative.x * 0.0028
+			p_pitch = clampf(p_pitch - event.relative.y * 0.0026, -1.35, 1.35)
+		return
+	if mode == "office":
 		return
 	if event is InputEventMouseMotion:
 		if orbiting:
@@ -669,11 +839,35 @@ func _input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if game == null:
 		return
+	# whoever is out walking pushes back the unknown
+	_reveal_timer -= delta
+	if _reveal_timer <= 0.0:
+		_reveal_timer = 0.5
+		if mode == "walk":
+			# you see further from high ground
+			var here := Vector2i(clampi(int(player.x), 0, World.W - 1), clampi(int(player.z), 0, World.H - 1))
+			var up := world.height[World.ti(here)]
+			world.reveal(here, 9.0 + clampf(up - 3.0, 0.0, 14.0))
+		for s in game.staffing.staff:
+			world.reveal(World.tile_of(s.pos), 5.0)
+		if world.seen_dirty:
+			land.refresh_seen()
+	if mode == "walk":
+		_walk_step(delta)
 	var mv := Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x += 1
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x -= 1
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): mv.y += 1
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): mv.y -= 1
+	if mode != "plan":
+		pass
+	elif Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x += 1
+	if mode == "plan":
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x -= 1
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): mv.y += 1
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): mv.y -= 1
+		# a trail is drawn by hand: it follows the pointer, tile by tile
+		if dragging and _freehand() and not Input.is_key_pressed(KEY_CTRL) and not _drag_path.is_empty() and hover != _drag_path[-1]:
+			var seg := _line(_drag_path[-1], hover)
+			for k in range(1, seg.size()):
+				if seg[k] not in _drag_path:
+					_drag_path.append(seg[k])
 	if mv != Vector2.ZERO:
 		_pan(mv * delta * 520.0)
 	var orbit: Vector2 = hud.cam_orbit
@@ -849,7 +1043,14 @@ func _brush_tiles(c: Vector2i) -> Array[Vector2i]:
 	return out
 
 
+## Roads, trails and docks are drawn freehand; hold Ctrl for a straight run.
+func _freehand() -> bool:
+	return (tool is int and tool in LINEAR) or (tool is String and tool in ["path", "steps", "dock", "bikepath", "mtb"])
+
+
 func _drag_tiles(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
+	if _freehand() and dragging and not Input.is_key_pressed(KEY_CTRL) and _drag_path.size() > 1:
+		return _drag_path
 	if tool is String and tool == "switchback":
 		return _switchback(a, b)
 	if tool is String and (tool == "path" or tool == "steps" or tool == "dock" or tool == "bikepath" or tool == "mtb"):
@@ -862,6 +1063,8 @@ func _drag_tiles(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 func _tile_ok(t: Vector2i) -> bool:
 	if not World.inb(t.x, t.y):
 		return false
+	if world.seen[World.ti(t)] == 0:
+		return false # nobody has been out there yet
 	var i := World.ti(t)
 	if tool is int:
 		return world.can_build(tool, t) == ""
@@ -955,7 +1158,9 @@ func _update_cursor() -> void:
 	elif dragging:
 		text += "  (%d tiles)" % good
 	else:
-		text += "   Drag to build. Right-click to cancel."
+		text += "   Draw it with the mouse (hold Ctrl for a straight line). Right-click to cancel." if _freehand() else "   Drag to build. Right-click to cancel."
+	if World.inb(hover.x, hover.y) and world.seen[World.ti(hover)] == 0:
+		text = "Unexplored. Walk out there, or send staff, before you can plan it."
 	if cost > game.money:
 		text += "   Not enough money!"
 	hud.hint_label.text = text
@@ -1239,6 +1444,15 @@ func _dev_hooks(args: Dictionary) -> void:
 				dist = float(args.get("dist", "12"))
 				pitch = 0.5
 	zoom_goal = dist
+	if args.has("mode"): # walk, office or plan
+		if args.mode == "walk":
+			_stand_at_office()
+			player += Vector3(float(args.get("px", "0")), 0, float(args.get("pz", "3")))
+			p_yaw = deg_to_rad(float(args.get("pyaw", "0")))
+		set_mode(args.mode)
+		if args.mode == "walk":
+			for k in 40:
+				_walk_step(0.05)
 	if args.has("cat"):
 		hud._show_category(int(args.cat))
 		if args.has("pick"):

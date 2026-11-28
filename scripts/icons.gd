@@ -14,7 +14,7 @@ func build(shared_mat: Material) -> void:
 	for kind: int in D.BUILD:
 		if kind == D.B.ROAD or kind == D.B.TRAIL or kind == D.B.PARKING or tex.has(kind):
 			continue
-		var name := str(D.B.keys()[kind]).to_lower()
+		var name := "hut" if kind == D.B.OFFICE else str(D.B.keys()[kind]).to_lower()
 		var ext := Models.external(name)
 		if ext != null:
 			tex[kind] = _shoot(ext, Models.fit(ext, 1.0, true), null, 0)

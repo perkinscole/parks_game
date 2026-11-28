@@ -140,6 +140,12 @@ func _new_day() -> void:
 		upkeep += D.BUILD[s.kind].upkeep
 	add_money(-upkeep, "Upkeep")
 	add_money(350.0 + stars * 40.0, "Federal funding")
+	# campfires in a drought
+	for s in world.structures.values():
+		if s.kind == D.B.FIRERING and drought_at(s.tile) and rng.randf() < 0.05:
+			eco.ignite(s.tile)
+			say("A campfire got away in the dry grass! Fire rings and drought do not mix.", "bad", s.tile)
+			break
 	if fishing and open:
 		# anglers need somewhere to stand: docks draw far more of them than bare shore
 		var anglers := minf(visitors_today * 0.2, 4.0 + world.dock_count() * 2.5)
@@ -298,7 +304,16 @@ func update_appeal() -> void:
 		var st: Vector2i = s.tile
 		match s.kind:
 			D.B.OVERLOOK: s.quality = world.scenic(st)
-			D.B.CAMP, D.B.PICNIC: s.quality = 0.3 + world.scenic(st) * 0.6
+			D.B.PICNIC: s.quality = 0.3 + world.scenic(st) * 0.6
+			D.B.CAMP:
+				# a campground is as good as its design
+				var lay: Array = world.camp_layout(s)
+				var sites: int = lay[0] + lay[1]
+				s.cap = 4 + lay[0] * 3 + lay[1] * 4
+				s.fee = 20.0 + minf(12.0, lay[2] * 3.0) + (8.0 if lay[1] > 0 else 0.0)
+				var q: float = 0.15 + world.scenic(st) * 0.45 + minf(0.2, sites * 0.03) + minf(0.15, lay[2] * 0.04) - 0.25 * float(lay[3]) - 0.04 * lay[1]
+				if world.rest_cover[World.ti(st)] == 1: q += 0.1
+				s.quality = clampf(q, 0.05, 1.2)
 			D.B.HIDE: s.quality = eco.wildlife_score(st)
 			D.B.CRAG: s.quality = 0.7
 			D.B.VISITOR_CENTER: s.quality = 0.8 if has_tech("interp") else 0.6
@@ -515,7 +530,7 @@ static func read_save() -> Dictionary:
 	if f == null:
 		return {}
 	var d = f.get_var()
-	return d if d is Dictionary and d.get("version", 0) == 3 else {}
+	return d if d is Dictionary and d.get("version", 0) == 4 else {}
 
 
 ## Everything that differs from a freshly generated map with this seed.
@@ -528,7 +543,7 @@ func save_game() -> bool:
 	for s in staffing.staff:
 		roles.append(s.role)
 	var d := {
-		version = 3, fishing = fishing, level = level, deaths = deaths, trail_grade = world.trail_grade, seed = map_seed, day = day, minutes = minutes, money = money, fee = fee, research = research,
+		version = 4, seen = world.seen, fishing = fishing, level = level, deaths = deaths, trail_grade = world.trail_grade, seed = map_seed, day = day, minutes = minutes, money = money, fee = fee, research = research,
 		research_total = research_total, techs = techs, safety = safety, ratings = ratings, total_visitors = total_visitors,
 		serious = serious_incidents, last_serious = last_serious_day, climate = climate, zone_weather = zone_weather,
 		zone_next = zone_next, zone_dry = zone_dry, discoveries = discoveries, comments = comments,
@@ -561,6 +576,9 @@ func load_game(d: Dictionary) -> void:
 	serious_incidents = d.serious
 	level = d.get("level", 1)
 	fishing = d.get("fishing", false)
+	if d.has("seen"):
+		world.seen = d.seen
+		world.seen_dirty = true
 	deaths = d.get("deaths", 0)
 	if d.has("trail_grade"):
 		world.trail_grade = d.trail_grade
