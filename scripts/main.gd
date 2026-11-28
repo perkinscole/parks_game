@@ -1484,6 +1484,7 @@ func _dev_hooks(args: Dictionary) -> void:
 
 
 func _report() -> void:
+	print("prof ms: hour %d  visitors %d  eco %d  staff %d  fields %d" % [game.prof.hour / 1000, game.prof.visitors / 1000, game.prof.eco / 1000, game.prof.staff / 1000, game.prof.fields / 1000])
 	print("level %d  deaths %d  emergencies %s  rangers %d" % [game.level, game.deaths, game.staffing.tally, game.staffing.count("ranger")])
 	print("--- day %d  money %s  stars %.2f  eco %.1f  safety %.0f  appeal %.1f  demand %.0f  fair fee %.1f" % [
 		game.day, D.money(game.money), game.stars, game.eco.health, game.safety, game.appeal, game.demand, game.fair_fee])

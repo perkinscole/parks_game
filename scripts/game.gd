@@ -35,6 +35,7 @@ var visitors_yesterday := 0
 var turned_away_today := 0
 var serious_incidents := 0
 var deaths := 0
+var prof := {hour = 0, visitors = 0, eco = 0, staff = 0, fields = 0} # microseconds spent, for tuning
 var level := 1
 var fishing := false # park rule: is angling allowed?
 signal leveled(lv: int)
@@ -81,16 +82,27 @@ func step(dt: float) -> void:
 	if minutes >= 1440.0:
 		minutes -= 1440.0
 	var h := int(minutes / 60.0)
+	var t0 := Time.get_ticks_usec()
 	if h != _last_hour:
 		_last_hour = h
 		_on_hour(h)
+	var t1 := Time.get_ticks_usec()
 	visitors.update(dt)
+	var t2 := Time.get_ticks_usec()
 	eco.update(dt)
+	var t3 := Time.get_ticks_usec()
 	staffing.update(dt)
+	var t4 := Time.get_ticks_usec()
 	_field_timer -= dt
 	if world.fields_dirty and _field_timer <= 0.0:
 		world.recompute_fields()
 		_field_timer = 1.5
+	var t5 := Time.get_ticks_usec()
+	prof.hour += t1 - t0
+	prof.visitors += t2 - t1
+	prof.eco += t3 - t2
+	prof.staff += t4 - t3
+	prof.fields += t5 - t4
 
 
 func is_night() -> bool:
