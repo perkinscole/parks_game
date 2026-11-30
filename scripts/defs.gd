@@ -3,8 +3,8 @@ extends RefCounted
 ## Static game data: terrain, buildings, visitors, species, research, grants.
 
 const TILE := 32
-const MAP_W := 320
-const MAP_H := 240
+const MAP_W := 640
+const MAP_H := 480
 
 ## Large regions of the park, each with its own look, wildlife and weather.
 enum BIOME { FOREST, VALLEY, WETLAND, DESERT, ALPINE }

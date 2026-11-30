@@ -55,6 +55,7 @@ var p_pitch := 0.0
 var _reveal_timer := 0.0
 var _use = null # what E would act on right now
 var _drag_path: Array[Vector2i] = []
+var _bob := 0.0
 var sculpting := false
 var brush := 2.5
 var _level_h := 0.0
@@ -205,7 +206,9 @@ func start_game(seed_val: int, save: Dictionary) -> void:
 
 	game = Game.new()
 	add_child(game)
+	var _t0 := Time.get_ticks_msec()
 	game.setup(seed_val)
+	print("load: world ", Time.get_ticks_msec() - _t0, " ms")
 	if not save.is_empty():
 		game.load_game(save)
 	world = game.world
@@ -266,10 +269,14 @@ func start_game(seed_val: int, save: Dictionary) -> void:
 
 	land = Terrain3D.new()
 	add_child(land)
+	_t0 = Time.get_ticks_msec()
 	land.setup(world, font)
+	print("load: land ", Time.get_ticks_msec() - _t0, " ms")
+	_t0 = Time.get_ticks_msec()
 	agents = Agents3D.new()
 	add_child(agents)
 	agents.setup(game, land)
+	print("load: agents ", Time.get_ticks_msec() - _t0, " ms")
 
 	overlay_mesh = _flat_mesh_instance()
 	cursor_mesh = _flat_mesh_instance()
@@ -420,8 +427,9 @@ func _update_camera() -> void:
 	if mode != "plan":
 		cam.fov = 72.0
 		cam.near = 0.02
-		cam.position = player
-		cam.rotation = Vector3(p_pitch, p_yaw, 0.0)
+		# the view rises and falls with each step
+		cam.position = player + Vector3(0, sin(_bob) * 0.006, 0)
+		cam.rotation = Vector3(p_pitch, p_yaw, sin(_bob * 0.5) * 0.006)
 		target = Vector3(player.x, 0.0, player.z)
 		_s_target = target
 		return
@@ -438,6 +446,7 @@ func _update_camera() -> void:
 	if not _s_ready or _shot != "" or _s_target.distance_to(target) > 70.0:
 		_s_ready = true
 		k = 1.0
+		land.prime(target, dist * 1.3)
 	_s_target = _s_target.lerp(target, k)
 	_s_yaw = lerpf(_s_yaw, yaw, k)
 	_s_pitch = lerpf(_s_pitch, pitch, k)
@@ -573,6 +582,7 @@ func _stand_at_office() -> void:
 		at = Vector2(o.tile.x + 0.5, o.tile.y + 1.9)
 		p_yaw = 0.0
 	player = Vector3(at.x, land.surface_at(at.x, at.y) + 0.2, at.y)
+	land.prime(player)
 	p_pitch = 0.0
 	if o.is_empty():
 		p_yaw = 0.0
@@ -590,7 +600,8 @@ func _walk_step(delta: float) -> void:
 	if Input.is_key_pressed(KEY_LEFT): p_yaw += delta * 1.8
 	if Input.is_key_pressed(KEY_RIGHT): p_yaw -= delta * 1.8
 	if want != Vector3.ZERO:
-		var pace := 2.6 if Input.is_key_pressed(KEY_SHIFT) else 1.1
+		var pace := 1.6 if Input.is_key_pressed(KEY_SHIFT) else 0.95
+		_bob += pace * delta * 7.0
 		var next := player + want.normalized() * pace * delta
 		next.x = clampf(next.x, 0.5, World.W - 0.5)
 		next.z = clampf(next.z, 0.5, World.H - 0.5)
@@ -903,7 +914,8 @@ func _process(delta: float) -> void:
 	_lod_timer -= delta
 	if _lod_timer <= 0.0:
 		_lod_timer = 0.4
-		land.update_lod(target, reach)
+		land.update_lod(target if mode == "plan" else player, reach)
+		land.stream_reach = dist * 1.3 if mode == "plan" else 0.0
 	land.set_trees_ghosted(tool != null or Input.is_key_pressed(KEY_T))
 
 	_update_sky()

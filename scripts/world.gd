@@ -60,6 +60,10 @@ var staff_nav := AStarGrid2D.new()
 var nav_version := 0
 var fields_dirty := true
 var sustainable_trails := false
+var _wild_prev := {}
+var _nav_ready := false
+var _nav_dirty := Rect2i()
+var dev_rect := Rect2i() # everything built on, plus a margin: where disturbance is worked out
 var defer_nav := false # set while placing many tiles at once
 var _scenic_cache := {}
 var _dist_cache := {}
@@ -138,8 +142,10 @@ func generate(seed_val: int) -> void:
 	n2.fractal_octaves = 3
 
 	# shape the land first (see terrain_gen.gd), then decide what grows where
+	var _g0 := Time.get_ticks_msec()
 	var tg := TerrainGen.new()
 	tg.generate(W, H, seed_val)
+	print("load:   terrain gen ", Time.get_ticks_msec() - _g0, " ms")
 	gen = tg
 	height = tg.height
 	wlevel = tg.level
@@ -222,8 +228,8 @@ func generate(seed_val: int) -> void:
 
 	_place_landmarks(falls)
 	_place_orchids()
-	rebuild_nav()
-	recompute_fields()
+	rebuild_nav(true)
+	recompute_fields(true)
 	pristine_total = 0.0
 	for i in n:
 		pristine_total += _nature(i, true)
@@ -580,12 +586,25 @@ func _nature(i: int, pristine: bool = false) -> float:
 	return minf(base, 1.0)
 
 
-func recompute_fields() -> void:
+static func def_size(kind: int) -> Vector2i:
+	return D.BUILD[kind].size
+
+
+## Disturbance and habitat quality. Day to day only the developed part of the
+## park (and any littered or weed-struck ground) is worked out again; `full`
+## redoes the whole map.
+func recompute_fields(full: bool = false) -> void:
 	fields_dirty = false
 	_scenic_cache.clear()
-	disturb.fill(0.0)
-	for y in H:
-		for x in W:
+	var box := Rect2i(0, 0, W, H) if full or dev_rect.size == Vector2i.ZERO else dev_rect.intersection(Rect2i(0, 0, W, H))
+	if full:
+		disturb.fill(0.0)
+	else:
+		for y in range(box.position.y, box.end.y):
+			for x in range(box.position.x, box.end.x):
+				disturb[idx(x, y)] = 0.0
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
 			var b := build[idx(x, y)]
 			if b == D.B.NONE:
 				continue
@@ -604,11 +623,22 @@ func recompute_fields() -> void:
 					if d > r + 0.5:
 						continue
 					disturb[idx(x + dx, y + dy)] += s * (1.0 - d / (r + 1.0)) * 0.5
-	var n := W * H
-	for i in n:
-		var d := minf(1.0, disturb[i] + minf(0.35, footfall[i] * 0.01))
-		disturb[i] = d
-		quality[i] = _nature(i) * (1.0 - d) * (1.0 - 0.7 * invasive[i]) * (1.0 - minf(0.6, litter[i] * 0.2))
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			var i := idx(x, y)
+			var d := minf(1.0, disturb[i] + minf(0.35, footfall[i] * 0.01))
+			disturb[i] = d
+			quality[i] = _nature(i) * (1.0 - d) * (1.0 - 0.7 * invasive[i]) * (1.0 - minf(0.6, litter[i] * 0.2))
+	if not full:
+		# weeds and litter out in the wild country
+		# (and wherever they were last time, so cleared ground recovers)
+		var wild := {}
+		for i: int in invasive_tiles.keys() + litter_tiles.keys():
+			wild[i] = true
+		for i: int in wild.keys() + _wild_prev.keys():
+			if not box.has_point(Vector2i(i % W, i / W)):
+				quality[i] = _nature(i) * (1.0 - disturb[i]) * (1.0 - 0.7 * invasive[i]) * (1.0 - minf(0.6, litter[i] * 0.2))
+		_wild_prev = wild
 
 
 func scenic(t: Vector2i) -> float:
@@ -784,6 +814,7 @@ func place(kind: int, t: Vector2i) -> int:
 			invasive[i] = 0.0
 			invasive_tiles.erase(i)
 		rare[i] = 0.0
+	mark_nav(Rect2i(t.x - 1, t.y - 1, def_size(kind).x + 2, def_size(kind).y + 2))
 	if not defer_nav:
 		rebuild_nav()
 	fields_dirty = true
@@ -812,6 +843,7 @@ func remove(t: Vector2i) -> int:
 		rect = Rect2i(st - Vector2i(1, 1), sz + Vector2i(2, 2))
 	else:
 		build[i] = D.B.NONE
+	mark_nav(Rect2i(t.x - 3, t.y - 3, 7, 7))
 	if not defer_nav:
 		rebuild_nav()
 	fields_dirty = true
@@ -882,11 +914,44 @@ func terraform(c: Vector2i, mode: String, radius: float, amount: float, level_h:
 		height[i] = next[i]
 		disturb[i] = minf(1.0, disturb[i] + 0.25)
 	if not next.is_empty():
+		mark_nav(Rect2i(c.x - r, c.y - r, r * 2 + 1, r * 2 + 1))
 		reshaped.emit(Rect2i(c.x - r, c.y - r, r * 2 + 1, r * 2 + 1))
 	return next.size()
 
 
-func rebuild_nav() -> void:
+## Marks ground whose paths or slopes changed, for the next rebuild_nav().
+func mark_nav(rect: Rect2i) -> void:
+	_nav_dirty = rect if _nav_dirty.size == Vector2i.ZERO else _nav_dirty.merge(rect)
+	dev_rect = rect.grow(12) if dev_rect.size == Vector2i.ZERO else dev_rect.merge(rect.grow(12))
+
+
+func _nav_tile(x: int, y: int) -> void:
+	var i := idx(x, y)
+	var b := build[i]
+	var t := Vector2i(x, y)
+	var ter := terrain[i]
+	var is_car := b == D.B.ROAD or b == D.B.GATE or b == D.B.PARKING
+	car_nav.set_point_solid(t, not is_car)
+	if is_car:
+		car_nav.set_point_weight_scale(t, 3.0 if b == D.B.PARKING else 1.0)
+	var is_walk := is_car or b == D.B.TRAIL
+	walk_nav.set_point_solid(t, not is_walk)
+	if is_walk:
+		# steep going costs more, so people choose the switchbacks when there are some
+		walk_nav.set_point_weight_scale(t, (1.0 if b == D.B.TRAIL else (1.4 if b == D.B.PARKING else 2.2)) * (1.0 + [3.0, 2.0, 0.5, 1.0, 3.0][trail_grade[i]] * maxf(0.0, slope_at(t) - 0.3)))
+	var staff_ok := is_walk or not is_water(ter)
+	staff_nav.set_point_solid(t, not staff_ok)
+	if staff_ok:
+		staff_nav.set_point_weight_scale(t, 1.0 if is_walk else (5.0 if ter == D.T.PEAK else 2.0))
+	if b == D.B.TRAIL:
+		trail_tiles.append(t)
+	elif b == D.B.PARKING:
+		lot_tiles.append(t)
+
+
+## Brings path-finding up to date. Normally only the ground marked since the
+## last call is redone; `full` rebuilds the whole map (start-up, loading).
+func rebuild_nav(full: bool = false) -> void:
 	nav_version += 1
 	_dist_cache.clear()
 	var region := Rect2i(0, 0, W, H)
@@ -896,36 +961,34 @@ func rebuild_nav() -> void:
 			nav.cell_size = Vector2(1, 1)
 			nav.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
 			nav.update()
-	trail_tiles.clear()
-	lot_tiles.clear()
+			full = true
+	if full or not _nav_ready:
+		_nav_ready = true
+		trail_tiles.clear()
+		lot_tiles.clear()
+		for y in H:
+			for x in W:
+				_nav_tile(x, y)
+		dev_rect = Rect2i()
+		for y in H:
+			for x in W:
+				if build[idx(x, y)] != D.B.NONE:
+					var r1 := Rect2i(x - 12, y - 12, 25, 25)
+					dev_rect = r1 if dev_rect.size == Vector2i.ZERO else dev_rect.merge(r1)
+	elif _nav_dirty.size != Vector2i.ZERO:
+		var r := _nav_dirty.grow(1).intersection(region)
+		for y in range(r.position.y, r.end.y):
+			for x in range(r.position.x, r.end.x):
+				var t := Vector2i(x, y)
+				trail_tiles.erase(t)
+				lot_tiles.erase(t)
+				_nav_tile(x, y)
+	_nav_dirty = Rect2i()
 	bin_cover.fill(0)
 	sign_cover.fill(0)
 	rest_cover.fill(0)
 	call_cover.fill(0)
 	hut_cover.fill(0)
-	for y in H:
-		for x in W:
-			var i := idx(x, y)
-			var b := build[i]
-			var t := Vector2i(x, y)
-			var ter := terrain[i]
-			var is_car := b == D.B.ROAD or b == D.B.GATE or b == D.B.PARKING
-			car_nav.set_point_solid(t, not is_car)
-			if is_car:
-				car_nav.set_point_weight_scale(t, 3.0 if b == D.B.PARKING else 1.0)
-			var is_walk := is_car or b == D.B.TRAIL
-			walk_nav.set_point_solid(t, not is_walk)
-			if is_walk:
-				# steep going costs more, so people choose the switchbacks when there are some
-				walk_nav.set_point_weight_scale(t, (1.0 if b == D.B.TRAIL else (1.4 if b == D.B.PARKING else 2.2)) * (1.0 + [3.0, 2.0, 0.5, 1.0, 3.0][trail_grade[i]] * maxf(0.0, slope_at(t) - 0.3)))
-			var staff_ok := is_walk or not is_water(ter)
-			staff_nav.set_point_solid(t, not staff_ok)
-			if staff_ok:
-				staff_nav.set_point_weight_scale(t, 1.0 if is_walk else (5.0 if ter == D.T.PEAK else 2.0))
-			if b == D.B.TRAIL:
-				trail_tiles.append(t)
-			elif b == D.B.PARKING:
-				lot_tiles.append(t)
 	for s in structures.values():
 		var acc: Array[Vector2i] = []
 		var st: Vector2i = s.tile

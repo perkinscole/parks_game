@@ -57,7 +57,7 @@ func setup(g: Game, terrain: Terrain3D) -> void:
 		_car_keys.append("car")
 	# supplied walking characters (models/people/*.glb), baked into walk-cycle frames
 	for name in ["person1", "person2", "person3", "ranger", "maint", "eco"]:
-		var frames := Models.walk_frames(self, name, 6)
+		var frames := Models.walk_frames(self, name, 12)
 		if frames.is_empty():
 			continue
 		var box: AABB = frames[0].get_aabb()

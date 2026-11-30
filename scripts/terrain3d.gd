@@ -8,17 +8,19 @@ extends Node3D
 
 const CH := 16 # tiles per terrain chunk
 const SUB := 2 # terrain vertices per tile edge
-const REG := 10 # tiles per vegetation region
-const PX := 8 # path-mask pixels per tile
+const REG := 10 # tiles per ground-cover region (grass, rocks, bushes: built only near the view)
+const REG_T := 20 # tiles per tree region (always there)
+const TREE_KEYS := ["trunk", "leaf", "conifer", "conifer2", "conifer_hd", "conifer2_hd", "leaf_hd"]
+const PX := 6 # path-mask pixels per tile
 const DECK := 0.16 # height of bridges and boardwalks above the water
 const BORDER := 90 # tiles of scenery beyond the playable map
-const OSTEP := 1 # grid spacing of that scenery
+const OSTEP := 4 # grid spacing of that scenery
 const GW := World.W * SUB + 1
 const GH := World.H * SUB + 1
 const LIT := [D.B.VISITOR_CENTER, D.B.RANGER, D.B.RESEARCH, D.B.SNACK, D.B.CAMP, D.B.GATE, D.B.RESTROOM]
 const NO_FOUNDATION := [D.B.TENT, D.B.RVPAD, D.B.FIRERING, D.B.CALLBOX, D.B.HELIPAD, D.B.BIN, D.B.SIGN, D.B.PICNIC, D.B.TRAILHEAD, D.B.CRAG, D.B.GATE, D.B.CAMP]
 # footprint width (in tiles) that supplied building models are scaled to
-const EXT_WIDTH := {D.B.OFFICE: 0.9, D.B.BIKES: 0.8, D.B.SKI: 0.85, D.B.SNOWMOBILE: 0.9, D.B.KAYAK: 0.8, D.B.MARINA: 0.9, D.B.CALLBOX: 0.26, D.B.HUT: 0.82, D.B.SAR: 1.85, D.B.HELIPAD: 1.85, D.B.PICNIC: 0.42, D.B.TRAILHEAD: 0.36, D.B.HIDE: 0.62, D.B.RESTROOM: 0.8, D.B.SNACK: 0.72, D.B.GATE: 1.35,
+const EXT_WIDTH := {D.B.OFFICE: 1.5, D.B.BIKES: 0.8, D.B.SKI: 0.85, D.B.SNOWMOBILE: 0.9, D.B.KAYAK: 0.8, D.B.MARINA: 0.9, D.B.CALLBOX: 0.26, D.B.HUT: 0.82, D.B.SAR: 1.85, D.B.HELIPAD: 1.85, D.B.PICNIC: 0.42, D.B.TRAILHEAD: 0.36, D.B.HIDE: 0.62, D.B.RESTROOM: 0.8, D.B.SNACK: 0.72, D.B.GATE: 1.35,
 	D.B.OVERLOOK: 0.92, D.B.VISITOR_CENTER: 1.85, D.B.RANGER: 1.5, D.B.RESEARCH: 1.6, D.B.CAMP: 1.85, D.B.BIN: 0.3, D.B.SIGN: 0.2, D.B.CRAG: 0.9}
 const VEG := ["trunk", "leaf", "conifer", "conifer2", "rock", "rock2", "rock_red", "flower", "bush", "reed", "grass"]
 const HD := {"conifer": "conifer_hd", "conifer2": "conifer2_hd", "leaf": "leaf_hd"}
@@ -45,6 +47,14 @@ var _deck_dirty := true
 var _mask_dirty := {}
 var _tile_dirty := false
 var _veg_dirty := {}
+var _tveg_dirty := {}
+var _tregions := {} # tree regions: Vector2i -> {name: MultiMesh}
+var _holders := {} # ground-cover region -> its node
+var _far: MeshInstance3D # coarse ground for the far distance
+var _far_dirty := false
+var _grass_on := true
+var _tile_rect := Rect2i()
+var stream_reach := 0.0 # how far out detailed ground is wanted (grows as the planning view pulls back)
 var _small_dirty := true
 var _struct_dirty := true
 var _seen_build := PackedByteArray()
@@ -151,13 +161,13 @@ func setup(w: World, f: Font) -> void:
 	falls_mat.set_shader_parameter("noise_tex", nz)
 	ground.set_shader_parameter("map_size", Vector2(World.W, World.H))
 
-	for cy in range(0, ceili(World.H / float(CH))):
-		for cx in range(0, ceili(World.W / float(CH))):
-			var mi := MeshInstance3D.new()
-			mi.mesh = _terrain_mesh(cx, cy)
-			mi.material_override = ground
-			add_child(mi)
-			_chunks[Vector2i(cx, cy)] = mi
+	# detailed ground is laid only around the view (see update_lod); a coarse
+	# sheet of the whole park lies under it for the distance
+	_far = MeshInstance3D.new()
+	_far.mesh = _far_mesh()
+	_far.material_override = ground
+	_far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_far)
 	var outer := MeshInstance3D.new()
 	outer.mesh = _outskirts_mesh()
 	outer.material_override = ground
@@ -208,20 +218,21 @@ func setup(w: World, f: Font) -> void:
 			_veg.append(HD[pair[0]])
 	for key in ["flame", "litter", "thistle", "milfoil", "orchid", "outer"]:
 		_mm[key] = _new_mm("conifer_far" if key == "outer" else key, self)
-	for ry in range(0, ceili(World.H / float(REG))):
-		for rx in range(0, ceili(World.W / float(REG))):
+	for ry in range(0, ceili(World.H / float(REG_T))):
+		for rx in range(0, ceili(World.W / float(REG_T))):
 			var holder := Node3D.new()
 			add_child(holder)
 			var mms := {}
 			for key in _veg:
-				mms[key] = _new_mm(key, holder)
-			_regions[Vector2i(rx, ry)] = mms
+				if key in TREE_KEYS:
+					mms[key] = _new_mm(key, holder)
+			_tregions[Vector2i(rx, ry)] = mms
 			var trees_here: Array = []
 			for c in holder.get_children():
 				if c in _tree_nodes:
 					trees_here.append(c)
 			_region_nodes[Vector2i(rx, ry)] = trees_here
-			_veg_dirty[Vector2i(rx, ry)] = true
+			_tveg_dirty[Vector2i(rx, ry)] = true
 
 	fire_light = OmniLight3D.new()
 	fire_light.light_color = Color(1.0, 0.5, 0.15)
@@ -256,9 +267,11 @@ func setup(w: World, f: Font) -> void:
 	shroud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shroud.visible = false
 	add_child(shroud)
-	# build everything up front so the first frame is complete
-	while not _veg_dirty.is_empty():
-		_process(0.0)
+	# the forest everywhere, and the fine detail around the entrance, before the first frame
+	for k in _tveg_dirty.keys():
+		_rebuild_region(k, true)
+	_tveg_dirty.clear()
+	prime(Vector3(world.entry.x, 0, world.entry.y))
 
 
 ## Uses models/<name>.glb instead of the built-in mesh when one is provided.
@@ -293,6 +306,7 @@ func _new_mm(key: String, parent: Node) -> MultiMesh:
 		mmi.visibility_range_end = 44.0
 		mmi.visibility_range_end_margin = 10.0
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		mmi.visible = _grass_on
 		_grass_nodes.append(mmi)
 	if key in ["trunk", "leaf", "conifer", "conifer2"]:
 		_tree_nodes.append(mmi)
@@ -328,13 +342,13 @@ func set_tree_detail(dist: float) -> void:
 	_tree_detail = dist
 	for n in _hd_nodes:
 		n.visible = dist > 0.0
-		n.visibility_range_end = dist
+		n.visibility_range_end = dist + 12.0 if dist > 0.0 else 0.0
 		n.visibility_range_end_margin = 5.0
 	for n in _shade_nodes:
 		n.visible = dist > 0.0 and not _ghosted
-		n.visibility_range_end = dist + 5.0
+		n.visibility_range_end = dist + 17.0
 	for n in _card_nodes:
-		n.visibility_range_begin = dist
+		n.visibility_range_begin = dist + 12.0 if dist > 0.0 else 0.0
 		n.visibility_range_begin_margin = 5.0 if dist > 0.0 else 0.0
 
 
@@ -390,10 +404,118 @@ func refresh_seen() -> void:
 	seen_tex.update(seen_img)
 
 
+func _mark_veg(x: int, y: int) -> void:
+	x = clampi(x, 0, World.W - 1)
+	y = clampi(y, 0, World.H - 1)
+	var k := Vector2i(x / REG, y / REG)
+	if _regions.has(k):
+		_veg_dirty[k] = true
+	_tveg_dirty[Vector2i(x / REG_T, y / REG_T)] = true
+
+
+## The whole park at one vertex every four tiles, set just under the real
+## ground so the detailed pieces always cover it.
+func _far_mesh() -> ArrayMesh:
+	var step := 4
+	var cols := World.W / step + 1
+	var rows := World.H / step + 1
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var idx := PackedInt32Array()
+	verts.resize(cols * rows)
+	norms.resize(cols * rows)
+	for r in rows:
+		for c in cols:
+			var gx := mini(c * step * SUB, GW - 1)
+			var gy := mini(r * step * SUB, GH - 1)
+			var low := 1e9
+			for dy in [-step * SUB, 0, step * SUB]:
+				for dx in [-step * SUB, 0, step * SUB]:
+					low = minf(low, _h(gx + dx, gy + dy))
+			low = minf(low, (_h(gx, gy) + low) * 0.5)
+			verts[r * cols + c] = Vector3(c * step, low - 0.25, r * step)
+			norms[r * cols + c] = Vector3(_h(gx - 6, gy) - _h(gx + 6, gy), 6.0, _h(gx, gy - 6) - _h(gx, gy + 6)).normalized()
+	for r in rows - 1:
+		for c in cols - 1:
+			var a := r * cols + c
+			idx.append_array([a, a + 1, a + cols + 1, a, a + cols + 1, a + cols])
+	return _commit(verts, norms, idx)
+
+
+## Lays the detailed ground and ground cover around the view, and takes it up
+## again far behind. `budget` caps the work done in one call.
+func _stream(focus: Vector3, budget: int, reach: float = 0.0) -> void:
+	var near := clampf(reach, 150.0, 260.0)
+	var c0 := Vector2(focus.x, focus.z)
+	var spent := 0
+	var cr := int(ceil(near / CH)) + 1
+	var fc := Vector2i(int(focus.x) / CH, int(focus.z) / CH)
+	for dy in range(-cr, cr + 1):
+		for dx in range(-cr, cr + 1):
+			var k := fc + Vector2i(dx, dy)
+			if k.x < 0 or k.y < 0 or k.x * CH >= World.W or k.y * CH >= World.H or _chunks.has(k):
+				continue
+			if Vector2((k.x + 0.5) * CH, (k.y + 0.5) * CH).distance_to(c0) > near + CH:
+				continue
+			if spent >= budget:
+				continue
+			var mi := MeshInstance3D.new()
+			mi.mesh = _terrain_mesh(k.x, k.y)
+			mi.material_override = ground
+			add_child(mi)
+			_chunks[k] = mi
+			spent += 1
+	for k: Vector2i in _chunks.keys():
+		if Vector2((k.x + 0.5) * CH, (k.y + 0.5) * CH).distance_to(c0) > near + 140.0:
+			_chunks[k].queue_free()
+			_chunks.erase(k)
+	# grass, flowers, bushes and rocks only show close up
+	var rr := int(ceil(100.0 / REG)) + 1
+	var fr := Vector2i(int(focus.x) / REG, int(focus.z) / REG)
+	for dy in range(-rr, rr + 1):
+		for dx in range(-rr, rr + 1):
+			var k := fr + Vector2i(dx, dy)
+			if k.x < 0 or k.y < 0 or k.x * REG >= World.W or k.y * REG >= World.H or _regions.has(k):
+				continue
+			if Vector2((k.x + 0.5) * REG, (k.y + 0.5) * REG).distance_to(c0) > 100.0:
+				continue
+			var holder := Node3D.new()
+			add_child(holder)
+			var mms := {}
+			for key in _veg:
+				if not (key in TREE_KEYS):
+					mms[key] = _new_mm(key, holder)
+			_regions[k] = mms
+			_holders[k] = holder
+			_veg_dirty[k] = true
+	for k: Vector2i in _regions.keys():
+		if Vector2((k.x + 0.5) * REG, (k.y + 0.5) * REG).distance_to(c0) > 150.0:
+			_holders[k].queue_free()
+			_holders.erase(k)
+			_regions.erase(k)
+			_veg_dirty.erase(k)
+	if _grass_nodes.size() > 4000:
+		_grass_nodes = _grass_nodes.filter(func(n): return is_instance_valid(n))
+	if _far_dirty:
+		_far_dirty = false
+		_far.mesh = _far_mesh()
+
+
+## Everything around a point at once: used when the view jumps somewhere new.
+func prime(focus: Vector3, reach: float = 0.0) -> void:
+	_stream(focus, 100000, reach)
+	for k in _veg_dirty.keys():
+		if _regions.has(k) and Vector2((k.x + 0.5) * REG, (k.y + 0.5) * REG).distance_to(Vector2(focus.x, focus.z)) < 60.0:
+			_rebuild_region(k, false)
+			_veg_dirty.erase(k)
+
+
 ## Grass blades are the first thing to drop on slower machines.
 func set_grass_enabled(on: bool) -> void:
+	_grass_on = on
 	for n in _grass_nodes:
-		n.visible = on
+		if is_instance_valid(n):
+			n.visible = on
 
 
 ## Makes the forest see-through (while building) so the ground is visible.
@@ -414,9 +536,10 @@ func set_trees_ghosted(on: bool) -> void:
 func update_lod(focus: Vector3, shadow_range: float) -> void:
 	if _ghosted:
 		return
+	_stream(focus, 12, stream_reach)
 	for key: Vector2i in _region_nodes:
-		var c := Vector3((key.x + 0.5) * REG, focus.y, (key.y + 0.5) * REG)
-		var near: bool = c.distance_to(focus) < shadow_range + REG
+		var c := Vector3((key.x + 0.5) * REG_T, focus.y, (key.y + 0.5) * REG_T)
+		var near: bool = c.distance_to(focus) < shadow_range + REG_T
 		for n: MultiMeshInstance3D in _region_nodes[key]:
 			n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if near else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -501,9 +624,10 @@ func _on_reshaped(rect: Rect2i) -> void:
 		for cx in range(maxi(0, x0 - 3) / CH, mini(World.W - 1, x1 + 3) / CH + 1):
 			if _chunks.has(Vector2i(cx, cy)):
 				_chunks[Vector2i(cx, cy)].mesh = _terrain_mesh(cx, cy)
-	for ry in range(maxi(0, y0 - 3) / REG, mini(World.H - 1, y1 + 3) / REG + 1):
-		for rx in range(maxi(0, x0 - 3) / REG, mini(World.W - 1, x1 + 3) / REG + 1):
-			_veg_dirty[Vector2i(rx, ry)] = true
+	for ty in range(y0 - 3, y1 + 9, 5):
+		for tx in range(x0 - 3, x1 + 9, 5):
+			_mark_veg(mini(tx, x1 + 3), mini(ty, y1 + 3))
+	_far_dirty = true
 	# buildings on the moved ground are set down again at the new height
 	for id in _struct_nodes.keys():
 		if world.structures.has(id):
@@ -519,6 +643,7 @@ func _on_reshaped(rect: Rect2i) -> void:
 	_deck_dirty = true
 	_small_dirty = true
 	_tile_dirty = true
+	_tile_rect = rect.grow(3) if _tile_rect.size == Vector2i.ZERO else _tile_rect.merge(rect.grow(3))
 
 
 func _h(gx: int, gy: int) -> float:
@@ -622,6 +747,7 @@ func tile_center(t: Vector2i) -> Vector3:
 # ------------------------------------------------------------------- updates
 
 func _on_changed(rect: Rect2i) -> void:
+	_tile_rect = rect.grow(1) if _tile_rect.size == Vector2i.ZERO else _tile_rect.merge(rect.grow(1))
 	_small_dirty = true
 	var structural := false
 	for y in range(maxi(0, rect.position.y), mini(World.H, rect.end.y)):
@@ -639,8 +765,7 @@ func _on_changed(rect: Rect2i) -> void:
 				_seen_trees[i] = world.trees[i]
 				for oy in [-1, 0, 1]:
 					for ox in [-1, 0, 1]:
-						var rk := Vector2i(clampi(x + ox, 0, World.W - 1) / REG, clampi(y + oy, 0, World.H - 1) / REG)
-						_veg_dirty[rk] = true
+						_mark_veg(x + ox, y + oy)
 				for dy in range(-1, 2):
 					for dx in range(-1, 2):
 						if World.inb(x + dx, y + dy):
@@ -656,6 +781,8 @@ func set_season(s: int) -> void:
 	season = s
 	for k in _regions:
 		_veg_dirty[k] = true
+	for k in _tregions:
+		_tveg_dirty[k] = true
 
 
 ## 0 = full daylight, 1 = night. Lights the windows and lamps.
@@ -688,12 +815,21 @@ func _process(delta: float) -> void:
 		path_tex.update(path_img)
 	if _tile_dirty:
 		_tile_dirty = false
-		_recolor_tiles()
+		_recolor_tiles(_tile_rect if _tile_rect.size != Vector2i.ZERO else Rect2i(0, 0, World.W, World.H))
+		_tile_rect = Rect2i()
 		tile_tex.update(tile_img)
-	var budget := 6
+	var budget := 5
 	for k in _veg_dirty.keys():
-		_rebuild_region(k)
+		if _regions.has(k):
+			_rebuild_region(k, false)
+			budget -= 1
 		_veg_dirty.erase(k)
+		if budget <= 0:
+			break
+	budget = 3
+	for k in _tveg_dirty.keys():
+		_rebuild_region(k, true)
+		_tveg_dirty.erase(k)
 		budget -= 1
 		if budget <= 0:
 			break
@@ -744,9 +880,10 @@ func tile_color(i: int) -> Color:
 	return c
 
 
-func _recolor_tiles() -> void:
-	for y in World.H:
-		for x in World.W:
+func _recolor_tiles(box: Rect2i = Rect2i(0, 0, World.W, World.H)) -> void:
+	box = box.intersection(Rect2i(0, 0, World.W, World.H))
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
 			tile_img.set_pixel(x, y, tile_color(y * World.W + x))
 
 
@@ -1138,7 +1275,9 @@ func _conifer_color(hh: float) -> Color:
 	return cc
 
 
-func _rebuild_region(key: Vector2i) -> void:
+func _rebuild_region(key: Vector2i, tr: bool) -> void:
+	var cv := not tr
+	var size := REG_T if tr else REG
 	var out := {}
 	for name in _veg:
 		out[name] = [[], []]
@@ -1146,8 +1285,8 @@ func _rebuild_region(key: Vector2i) -> void:
 	var leaf_pal := [
 		[Color("3f7a3a"), Color("6a9f4c")], [Color("2f6332"), Color("4c813c")],
 		[Color("c98a22"), Color("e6bf3a")], [Color("8d948d"), Color("d9e0e3")]]
-	for y in range(key.y * REG, mini(World.H, key.y * REG + REG)):
-		for x in range(key.x * REG, mini(World.W, key.x * REG + REG)):
+	for y in range(key.y * size, mini(World.H, key.y * size + size)):
+		for x in range(key.x * size, mini(World.W, key.x * size + size)):
 			var i := World.idx(x, y)
 			var faint: bool = world.build[i] == D.B.TRAIL and world.trail_grade[i] == 0
 			if (world.build[i] != D.B.NONE and not faint) or world.landmark_at.has(i):
@@ -1171,7 +1310,7 @@ func _rebuild_region(key: Vector2i) -> void:
 			elif bio == D.BIOME.ALPINE:
 				blades = mini(blades, 8)
 				blade_h = 0.6
-			if blades > 0:
+			if blades > 0 and cv:
 				var ground_col := tile_color(i)
 				var straw := Color("8a7f4a") if bio != D.BIOME.DESERT else Color("a39a66")
 				for k in blades:
@@ -1181,6 +1320,8 @@ func _rebuild_region(key: Vector2i) -> void:
 					out.grass[0].append(_xf(gx, gz, (0.8 + gv * 0.9) * blade_h, gv * TAU, 0.0))
 					out.grass[1].append(ground_col.lightened(0.3).lerp(straw, gv * gv * 0.6))
 			if kind > 0:
+				if not tr:
+					continue
 				# trees keep back from roads and buildings
 				if _beside_development(x, y):
 					continue
@@ -1229,6 +1370,8 @@ func _rebuild_region(key: Vector2i) -> void:
 						if out.has("leaf_hd"):
 							out.leaf_hd[0].append(xf)
 							out.leaf_hd[1].append(Color.WHITE)
+			elif not cv:
+				pass
 			elif (t == D.T.ROCK or t == D.T.PEAK) and bio != D.BIOME.DESERT and h < (0.2 if t == D.T.ROCK else 0.08):
 				# boulders and scree: one big block with smaller ones fallen around it
 				var rk := "rock" if h2 < 0.5 else "rock2"
@@ -1262,10 +1405,10 @@ func _rebuild_region(key: Vector2i) -> void:
 				if h < (0.09 if bio == D.BIOME.ALPINE else 0.012):
 					out.rock2[0].append(_xf(x + h2, y + fmod(h * 18.0, 1.0), 0.4 + h2 * 1.3, h * 40.0, 0.08))
 					out.rock2[1].append(Color.WHITE)
-	var mms: Dictionary = _regions[key]
-	for name in _veg:
+	var mms: Dictionary = (_tregions if tr else _regions)[key]
+	for name in mms:
 		_fill(mms[name], out[name][0], out[name][1])
-	if key == Vector2i.ZERO:
+	if tr and key == Vector2i.ZERO:
 		var xs: Array = []
 		var cs: Array = []
 		for p: Vector3 in _outer_trees:
@@ -1366,7 +1509,7 @@ func _sync_structures() -> void:
 			top = maxf(top, world.wlevel[World.ti(st)] + DECK)
 		holder.position = Vector3(cxp, top + 0.03, czp)
 		var mi := MeshInstance3D.new()
-		var ext := Models.external("hut" if kind == D.B.OFFICE else str(D.B.keys()[kind]).to_lower())
+		var ext := Models.external(str(D.B.keys()[kind]).to_lower())
 		mi.mesh = ext if ext != null else Models.structure(kind)
 		if ext == null:
 			mi.material_override = mat

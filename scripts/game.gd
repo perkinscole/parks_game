@@ -624,8 +624,8 @@ func load_game(d: Dictionary) -> void:
 		if world.litter[i] > 0: world.litter_tiles[i] = true
 		if world.invasive[i] > 0.0: world.invasive_tiles[i] = true
 	world.sustainable_trails = techs.has("trails")
-	world.rebuild_nav()
-	world.recompute_fields()
+	world.rebuild_nav(true)
+	world.recompute_fields(true)
 	eco.pops.assign(d.pops)
 	eco.know.assign(d.know)
 	eco.surveys = d.surveys

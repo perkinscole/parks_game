@@ -99,7 +99,25 @@ func generate(w: int, h: int, seed_val: int) -> void:
 	var acc := PackedFloat32Array()
 	acc.resize(n)
 	for it in 6:
-		order.sort_custom(func(a, b): return height[a] > height[b])
+		# highest first. A bucket sort: comparing a third of a million cells
+		# pair by pair is far too slow.
+		var lo := 1e9
+		var hi := -1e9
+		for i in n:
+			lo = minf(lo, height[i])
+			hi = maxf(hi, height[i])
+		var nb := 8192
+		var scale := (nb - 1) / maxf(hi - lo, 0.001)
+		var counts := PackedInt32Array()
+		counts.resize(nb + 1)
+		for i in n:
+			counts[nb - 1 - int((height[i] - lo) * scale) + 1] += 1
+		for k in nb:
+			counts[k + 1] += counts[k]
+		for i in n:
+			var bkt := nb - 1 - int((height[i] - lo) * scale)
+			order[counts[bkt]] = i
+			counts[bkt] += 1
 		for i in n:
 			var x := i % W
 			var y := i / W
