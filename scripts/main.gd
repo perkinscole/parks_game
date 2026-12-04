@@ -84,6 +84,14 @@ func _ready() -> void:
 	var base = load("res://fonts/Inter-Medium.otf")
 	font = base if base != null else ThemeDB.fallback_font
 	_args = args
+	# which look: blocks (the default) or the smooth, realistic one
+	var cfg := ConfigFile.new()
+	cfg.load("user://wildlands_settings.cfg")
+	Models.voxel = bool(cfg.get_value("graphics", "blocks", true))
+	if args.has("smooth"):
+		Models.voxel = false
+	if args.has("blocks"):
+		Models.voxel = true
 	if args.has("load") and Game.has_save():
 		start_game(0, Game.read_save())
 	elif args.is_empty() or args.has("menu"):
@@ -176,6 +184,20 @@ func _show_menu() -> void:
 	if not saved.is_empty():
 		load_text = "Load Game  (day %d, %s)" % [saved.day, D.money(saved.money)]
 	holder.add_child(_menu_button(load_text, func(): _menu_start(0, saved), not saved.is_empty()))
+	var look := _menu_button("Look: Blocks" if Models.voxel else "Look: Realistic", func(): pass)
+	look.tooltip_text = "Blocks: a world built from cubes. Realistic: smooth terrain and detailed models. Applies to the park you start or load next."
+	look.pressed.connect(func():
+		Models.voxel = not Models.voxel
+		Models.reset()
+		Icons.tex.clear()
+		Icons.pic.clear()
+		Icons.people.clear()
+		look.text = "Look: Blocks" if Models.voxel else "Look: Realistic"
+		var c2 := ConfigFile.new()
+		c2.load("user://wildlands_settings.cfg")
+		c2.set_value("graphics", "blocks", Models.voxel)
+		c2.save("user://wildlands_settings.cfg"))
+	holder.add_child(look)
 	holder.add_child(_menu_button("Quit", func(): get_tree().quit()))
 	menu_status = Label.new()
 	menu_status.text = "Every new park is a different randomly generated landscape."
@@ -238,7 +260,7 @@ func start_game(seed_val: int, save: Dictionary) -> void:
 	env.tonemap_white = 2.2
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 0.92
+	env.adjustment_saturation = 1.12 if Models.voxel else 0.92
 	env.ssao_enabled = true
 	env.ssao_radius = 1.2
 	env.ssao_intensity = 1.6
@@ -360,7 +382,7 @@ func _apply_quality(level: int) -> void:
 	vp.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if quality == 2 else Viewport.SCREEN_SPACE_AA_FXAA
 	env.ssao_enabled = quality >= 1
-	env.volumetric_fog_enabled = quality >= 2
+	env.volumetric_fog_enabled = quality >= 2 and not Models.voxel
 	land.set_tree_detail([0.0, 15.0, 28.0][quality])
 	env.glow_enabled = quality >= 1
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if quality >= 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -543,6 +565,11 @@ func _update_sky() -> void:
 	env.fog_height_density = lerpf(0.012 + 0.02 * glow, 0.03, _overcast) * maxf(clear, 0.3)
 	env.volumetric_fog_density = lerpf(0.0035 + 0.006 * glow, 0.02, _overcast) * clear
 	env.volumetric_fog_albedo = Color(0.9, 0.93, 1.0).lerp(Color(1.0, 0.8, 0.62), glow)
+	if mode != "plan":
+		# on foot you are down in the valley air: keep it clear enough to see across
+		env.fog_height_density = 0.0
+		env.fog_density *= 0.25
+		env.volumetric_fog_density *= 0.4
 	if wx == "heat":
 		env.fog_light_color = env.fog_light_color.lerp(Color(0.9, 0.8, 0.6), 0.4)
 	rain.emitting = wx == "rain" or wx == "storm"
@@ -581,7 +608,7 @@ func _stand_at_office() -> void:
 	if not o.is_empty():
 		at = Vector2(o.tile.x + 0.5, o.tile.y + 1.9)
 		p_yaw = 0.0
-	player = Vector3(at.x, land.surface_at(at.x, at.y) + 0.2, at.y)
+	player = Vector3(at.x, land.surface_at(at.x, at.y) + 0.2 * Models.vs(), at.y)
 	land.prime(player)
 	p_pitch = 0.0
 	if o.is_empty():
@@ -607,7 +634,11 @@ func _walk_step(delta: float) -> void:
 		next.z = clampf(next.z, 0.5, World.H - 0.5)
 		# uphill is slower; open water stops you unless there is a deck across it
 		var rise := land.surface_at(next.x, next.z) - land.surface_at(player.x, player.z)
-		if rise > 0.0:
+		if Models.voxel:
+			# you step up a block or two without breaking stride; anything taller is a wall
+			if rise > 0.8:
+				next = player
+		elif rise > 0.0:
 			next = player + (next - player) / (1.0 + rise * 30.0)
 		var ti := World.idx(clampi(int(next.x), 0, World.W - 1), clampi(int(next.z), 0, World.H - 1))
 		var wet: bool = world.wlevel[ti] != World.NO_WATER and world.build[ti] == D.B.NONE and land.water_at(next.x, next.z) - land.height_at(next.x, next.z) > 0.12
@@ -615,7 +646,7 @@ func _walk_step(delta: float) -> void:
 			player.x = next.x
 			player.z = next.z
 	var floor_y := maxf(land.surface_at(player.x, player.z), land.water_at(player.x, player.z) - 0.05)
-	player.y = lerpf(player.y, floor_y + 0.2, clampf(delta * 14.0, 0.0, 1.0))
+	player.y = lerpf(player.y, floor_y + 0.2 * Models.vs(), clampf(delta * 14.0, 0.0, 1.0))
 	# what is in reach?
 	_use = null
 	var prompt := ""
@@ -1456,6 +1487,11 @@ func _dev_hooks(args: Dictionary) -> void:
 				dist = float(args.get("dist", "12"))
 				pitch = 0.5
 	zoom_goal = dist
+	if args.has("hide"): # developer: switch off one ground layer to see what is on top
+		if args.hide == "far": land._far.visible = false
+		if args.hide == "outer": land.get_node("Outer").visible = false
+		if args.hide == "trees":
+			for n in land._tree_nodes: n.visible = false
 	if args.has("mode"): # walk, office or plan
 		if args.mode == "walk":
 			_stand_at_office()

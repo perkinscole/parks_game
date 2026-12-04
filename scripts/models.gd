@@ -8,6 +8,20 @@ const WOOD_D := Color("7d5230")
 const CREAM := Color("fbf1d8")
 
 static var _cache := {}
+static var voxel := false # the block-world look: everything is built from cubes
+
+
+## How much bigger people and animals are drawn in the block world, where a
+## person stands two blocks tall.
+static func vs() -> float:
+	return 2.0 if voxel else 1.0
+
+
+## Call after switching looks: forgets every model made for the other one.
+static func reset() -> void:
+	_cache.clear()
+	_ext_cache.clear()
+
 
 
 static func V(x: float, y: float, z: float) -> Vector3:
@@ -242,6 +256,10 @@ static func trunk() -> ArrayMesh:
 	if _cache.has("trunk"):
 		return _cache["trunk"]
 	var m := MeshBuilder.new()
+	if voxel:
+		m.block(V(0, -0.1, 0), V(0.125, 0.85, 0.125), Color.WHITE)
+		_cache["trunk"] = m.commit()
+		return _cache["trunk"]
 	m.cyl(V(0, -0.1, 0), 0.035, 0.75, 6, Color("4a3a2c"))
 	_cache["trunk"] = m.commit()
 	return _cache["trunk"]
@@ -251,6 +269,14 @@ static func leaf() -> ArrayMesh:
 	if _cache.has("leaf"):
 		return _cache["leaf"]
 	var m := MeshBuilder.new()
+	if voxel:
+		# a round-headed tree in three tiers of cubes
+		m.block(V(0, 0.5, 0), V(0.625, 0.375, 0.625), Color(0.8, 0.8, 0.8))
+		m.block(V(0, 0.875, 0), V(0.5, 0.25, 0.5), Color(0.95, 0.95, 0.95))
+		m.block(V(0.125, 0.625, 0.125), V(0.5, 0.25, 0.5), Color(0.88, 0.88, 0.88))
+		m.block(V(0, 1.125, 0), V(0.25, 0.125, 0.25), Color(1.05, 1.05, 1.05))
+		_cache["leaf"] = m.commit()
+		return _cache["leaf"]
 	m.blob_smooth(V(0, 0.66, 0), V(0.3, 0.36, 0.3), Color(0.82, 0.82, 0.82))
 	m.blob_smooth(V(0.13, 0.92, 0.06), V(0.22, 0.26, 0.22), Color.WHITE)
 	m.blob_smooth(V(-0.15, 0.84, -0.1), V(0.2, 0.22, 0.2), Color(0.9, 0.9, 0.9))
@@ -263,6 +289,14 @@ static func conifer() -> ArrayMesh:
 	if _cache.has("conifer"):
 		return _cache["conifer"]
 	var m := MeshBuilder.new()
+	if voxel:
+		# a spruce: square tiers stepping in toward the tip
+		var widths := [0.75, 0.5, 0.625, 0.375, 0.5, 0.25, 0.125]
+		for k in widths.size():
+			var sh := 0.7 + k * 0.05
+			m.block(V(0, 0.25 + k * 0.1875, 0), V(widths[k], 0.1875, widths[k]), Color(sh, sh, sh))
+		_cache["conifer"] = m.commit()
+		return _cache["conifer"]
 	var tiers := 6
 	for k in tiers:
 		var f := float(k) / tiers
@@ -276,6 +310,11 @@ static func rock() -> ArrayMesh:
 	if _cache.has("rock"):
 		return _cache["rock"]
 	var m := MeshBuilder.new()
+	if voxel:
+		m.block(V(0, 0, 0), V(0.375, 0.25, 0.375), Color("8a857d"))
+		m.block(V(0.1875, 0, 0.125), V(0.25, 0.125, 0.25), Color("746f68"))
+		_cache["rock"] = m.commit()
+		return _cache["rock"]
 	m.blob_smooth(V(0, 0.06, 0), V(0.24, 0.15, 0.19), Color("7a756d"), 7, 4)
 	m.blob_smooth(V(0.15, 0.03, 0.09), V(0.13, 0.09, 0.12), Color("6d6861"), 6, 4)
 	_cache["rock"] = m.commit()
@@ -320,6 +359,8 @@ static var _ext_cache := {}
 ## Loads models/<name>.glb if one has been supplied (see models/README.md).
 ## The file is read directly, so it works without opening the Godot editor.
 static func external(name: String) -> Mesh:
+	if voxel:
+		return null # the block world uses the built-in cuboid models throughout
 	if _ext_cache.has(name):
 		return _ext_cache[name]
 	var found: Mesh = null
@@ -366,6 +407,8 @@ static func fit_car(mesh: Mesh, length: float) -> Transform3D:
 ## about ten triangles in all. Returns null if the images are not there.
 static func card_tree(name: String, height: float, layers: Array) -> ArrayMesh:
 	var key := "card_" + name
+	if voxel:
+		return null
 	if _cache.has(key):
 		return _cache[key]
 	var side_path := "res://models/impostors/%s_side.png" % name
@@ -434,6 +477,8 @@ static func card_tree(name: String, height: float, layers: Array) -> ArrayMesh:
 ## Returns [] when the file is missing or has no usable animation.
 static func walk_frames(host: Node, name: String, count: int) -> Array:
 	var out: Array = []
+	if voxel:
+		return out
 	var path := "res://models/people/%s.glb" % name
 	if not FileAccess.file_exists(path):
 		return out
@@ -566,6 +611,11 @@ static func bush() -> ArrayMesh:
 	if _cache.has("bush"):
 		return _cache["bush"]
 	var m := MeshBuilder.new()
+	if voxel:
+		m.block(V(0, 0, 0), V(0.25, 0.1875, 0.25), Color.WHITE)
+		m.block(V(0.0625, 0.1875, 0.0), V(0.125, 0.0625, 0.125), Color(0.85, 0.85, 0.85))
+		_cache["bush"] = m.commit()
+		return _cache["bush"]
 	m.blob_smooth(V(0, 0.07, 0), V(0.16, 0.11, 0.15), Color.WHITE)
 	m.blob_smooth(V(0.11, 0.05, 0.06), V(0.1, 0.08, 0.1), Color(0.85, 0.85, 0.85))
 	m.blob_smooth(V(-0.09, 0.05, -0.07), V(0.1, 0.07, 0.09), Color(0.92, 0.92, 0.92))

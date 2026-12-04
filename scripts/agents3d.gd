@@ -123,6 +123,7 @@ func _yaw_z(d: Vector2) -> float:
 ## `stride` is the walk-cycle phase; pass a negative value to stand still.
 func _person(p: Vector2, facing: Vector2, shirt: Color, skin: Color, s: float, stride: float, pack: bool, hat: String = "", model: String = "") -> void:
 	var walking := stride >= 0.0
+	s *= Models.vs()
 	var gp := land.ground_pos(p)
 	var d2 := gp.distance_squared_to(cam_pos)
 	if d2 > 130.0 * 130.0 * detail:
@@ -200,6 +201,8 @@ func _car_xf(p: Vector2, d: Vector2, s: float) -> Transform3D:
 	fwd = fwd.normalized()
 	var right := Vector3.UP.cross(fwd).normalized()
 	var up := fwd.cross(right)
+	if Models.voxel:
+		s *= 1.5
 	return Transform3D(Basis(right, up, fwd).scaled(Vector3(s, s, s)), here + Vector3(0, 0.02, 0))
 
 
@@ -348,6 +351,7 @@ func _animals(delta: float) -> void:
 			if a.moving and id != "eagle" and id != "trout":
 				pos.y += absf(sin(gait)) * 0.006
 				basis = basis * Basis(Vector3.BACK, sin(gait) * 0.05)
+		scale_f *= 1.7 if Models.voxel else 1.0
 		rig.node.transform = Transform3D(basis.scaled(Vector3(scale_f, scale_f, scale_f)), pos)
 	for a in _rigs.keys():
 		if not alive.has(a):

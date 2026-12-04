@@ -54,6 +54,10 @@ var _far: MeshInstance3D # coarse ground for the far distance
 var _far_dirty := false
 var _grass_on := true
 var _tile_rect := Rect2i()
+var voxel := false # block-world look
+var _fine := {} # block world: full-detail ground near the view, in 8-tile pieces
+var _vox_dirty := {}
+const FCH := 8
 var stream_reach := 0.0 # how far out detailed ground is wanted (grows as the planning view pulls back)
 var _small_dirty := true
 var _struct_dirty := true
@@ -96,6 +100,7 @@ var _t := 0.0
 
 
 func setup(w: World, f: Font) -> void:
+	voxel = Models.voxel
 	world = w
 	font = f
 	mat = StandardMaterial3D.new()
@@ -134,7 +139,7 @@ func setup(w: World, f: Font) -> void:
 	fn.fractal_octaves = 5
 	nz.noise = fn
 	ground = ShaderMaterial.new()
-	ground.shader = load("res://shaders/terrain.gdshader")
+	ground.shader = load("res://shaders/voxel.gdshader" if voxel else "res://shaders/terrain.gdshader")
 	ground.set_shader_parameter("tile_tex", tile_tex)
 	ground.set_shader_parameter("path_tex", path_tex)
 	ground.set_shader_parameter("noise_tex", nz)
@@ -154,7 +159,7 @@ func setup(w: World, f: Font) -> void:
 	grass_mat = ShaderMaterial.new()
 	grass_mat.shader = load("res://shaders/grass.gdshader")
 	water_mat = ShaderMaterial.new()
-	water_mat.shader = load("res://shaders/water.gdshader")
+	water_mat.shader = load("res://shaders/voxel_water.gdshader" if voxel else "res://shaders/water.gdshader")
 	water_mat.set_shader_parameter("noise_tex", nz)
 	falls_mat = ShaderMaterial.new()
 	falls_mat.shader = load("res://shaders/falls.gdshader")
@@ -169,6 +174,7 @@ func setup(w: World, f: Font) -> void:
 	_far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_far)
 	var outer := MeshInstance3D.new()
+	outer.name = "Outer"
 	outer.mesh = _outskirts_mesh()
 	outer.material_override = ground
 	outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -469,6 +475,40 @@ func _stream(focus: Vector3, budget: int, reach: float = 0.0) -> void:
 		if Vector2((k.x + 0.5) * CH, (k.y + 0.5) * CH).distance_to(c0) > near + 140.0:
 			_chunks[k].queue_free()
 			_chunks.erase(k)
+	if voxel:
+		# full-size blocks close by; the coarse blocks beneath are hidden where these cover them
+		var fr0 := Vector2i(int(focus.x) / FCH, int(focus.z) / FCH)
+		var fn := int(ceil(52.0 / FCH)) + 1
+		var made := 0
+		var cap := maxi(2, budget / 3)
+		for ring in range(0, fn + 1):
+			for dy in range(-ring, ring + 1):
+				for dx in range(-ring, ring + 1):
+					if maxi(absi(dx), absi(dy)) != ring or made >= cap:
+						continue
+					var k := fr0 + Vector2i(dx, dy)
+					if k.x < 0 or k.y < 0 or k.x * FCH >= World.W or k.y * FCH >= World.H or _fine.has(k):
+						continue
+					if Vector2((k.x + 0.5) * FCH, (k.y + 0.5) * FCH).distance_to(c0) > 52.0:
+						continue
+					var mi := MeshInstance3D.new()
+					mi.mesh = _voxel_mesh(k.x * FCH, k.y * FCH, mini(World.W, (k.x + 1) * FCH), mini(World.H, (k.y + 1) * FCH), 4)
+					mi.material_override = ground
+					add_child(mi)
+					_fine[k] = mi
+					made += 1
+		for k: Vector2i in _fine.keys():
+			if Vector2((k.x + 0.5) * FCH, (k.y + 0.5) * FCH).distance_to(c0) > 84.0:
+				_fine[k].queue_free()
+				_fine.erase(k)
+		for k: Vector2i in _chunks:
+			var covered := true
+			for oy in 2:
+				for ox in 2:
+					var fk := Vector2i(k.x * 2 + ox, k.y * 2 + oy)
+					if fk.x * FCH < World.W and fk.y * FCH < World.H and not _fine.has(fk):
+						covered = false
+			_chunks[k].visible = not covered
 	# grass, flowers, bushes and rocks only show close up
 	var rr := int(ceil(100.0 / REG)) + 1
 	var fr := Vector2i(int(focus.x) / REG, int(focus.z) / REG)
@@ -620,6 +660,8 @@ func _on_reshaped(rect: Rect2i) -> void:
 	var x1 := rect.end.x - 1
 	var y1 := rect.end.y - 1
 	_compute_heights(x0, y0, x1, y1)
+	if voxel:
+		_vox_mark(rect.grow(2))
 	for cy in range(maxi(0, y0 - 3) / CH, mini(World.H - 1, y1 + 3) / CH + 1):
 		for cx in range(maxi(0, x0 - 3) / CH, mini(World.W - 1, x1 + 3) / CH + 1):
 			if _chunks.has(Vector2i(cx, cy)):
@@ -656,6 +698,14 @@ func corner(x: int, y: int) -> float:
 
 ## Terrain height at a point in tile coordinates (matches the mesh exactly).
 func height_at(x: float, z: float) -> float:
+	if voxel:
+		# the top of the block you are over
+		return snappedf(_smooth((floorf(clampf(x, 0.0, World.W - 0.001) * 4.0) + 0.5) * 0.25, (floorf(clampf(z, 0.0, World.H - 0.001) * 4.0) + 0.5) * 0.25), 0.25)
+	return _smooth(x, z)
+
+
+## The land as it lies, before it is cut into blocks.
+func _smooth(x: float, z: float) -> float:
 	var fx := clampf(x, 0.0, World.W - 0.0001) * SUB
 	var fz := clampf(z, 0.0, World.H - 0.0001) * SUB
 	var gx := int(fx)
@@ -707,6 +757,12 @@ func _water_mesh() -> ArrayMesh:
 			if not near:
 				continue
 			var own := world.wlevel[World.idx(x, y)]
+			if voxel:
+				# block water: a flat square on each water tile, a little below the bank
+				if own != World.NO_WATER:
+					var wy := snappedf(own, 0.25) - 0.06
+					m.quad(Vector3(x, wy, y), Vector3(x + 1, wy, y), Vector3(x + 1, wy, y + 1), Vector3(x, wy, y + 1), col, Vector3.UP)
+				continue
 			var lv: Array[float] = []
 			var low := 1e9
 			for c in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]:
@@ -746,7 +802,19 @@ func tile_center(t: Vector2i) -> Vector3:
 
 # ------------------------------------------------------------------- updates
 
+func _vox_mark(rect: Rect2i) -> void:
+	var r := rect.grow(1).intersection(Rect2i(0, 0, World.W, World.H))
+	for y in range(r.position.y / FCH, (r.end.y - 1) / FCH + 1):
+		for x in range(r.position.x / FCH, (r.end.x - 1) / FCH + 1):
+			_vox_dirty[Vector3i(x, y, 4)] = true
+	for y in range(r.position.y / CH, (r.end.y - 1) / CH + 1):
+		for x in range(r.position.x / CH, (r.end.x - 1) / CH + 1):
+			_vox_dirty[Vector3i(x, y, 1)] = true
+
+
 func _on_changed(rect: Rect2i) -> void:
+	if voxel:
+		_vox_mark(rect)
 	_tile_rect = rect.grow(1) if _tile_rect.size == Vector2i.ZERO else _tile_rect.merge(rect.grow(1))
 	_small_dirty = true
 	var structural := false
@@ -818,6 +886,17 @@ func _process(delta: float) -> void:
 		_recolor_tiles(_tile_rect if _tile_rect.size != Vector2i.ZERO else Rect2i(0, 0, World.W, World.H))
 		_tile_rect = Rect2i()
 		tile_tex.update(tile_img)
+	var vb := 4
+	for k: Vector3i in _vox_dirty.keys():
+		_vox_dirty.erase(k)
+		if k.z == 4 and _fine.has(Vector2i(k.x, k.y)):
+			_fine[Vector2i(k.x, k.y)].mesh = _voxel_mesh(k.x * FCH, k.y * FCH, mini(World.W, (k.x + 1) * FCH), mini(World.H, (k.y + 1) * FCH), 4)
+			vb -= 1
+		elif k.z == 1 and _chunks.has(Vector2i(k.x, k.y)):
+			_chunks[Vector2i(k.x, k.y)].mesh = _terrain_mesh(k.x, k.y)
+			vb -= 1
+		if vb <= 0:
+			break
 	var budget := 5
 	for k in _veg_dirty.keys():
 		if _regions.has(k):
@@ -887,7 +966,139 @@ func _recolor_tiles(box: Rect2i = Rect2i(0, 0, World.W, World.H)) -> void:
 			tile_img.set_pixel(x, y, tile_color(y * World.W + x))
 
 
+## Colour of the top of one block. `lx`, `lz` say which of the tile's `n` by
+## `n` blocks it is, so paths can be drawn narrower than a tile.
+func _vox_top(x: int, y: int, lx: int, lz: int, n: int) -> Color:
+	var i := y * World.W + x
+	var c := tile_color(i)
+	c.a = 0.5
+	var b := world.build[i]
+	if b != D.B.NONE and not world.is_water(world.terrain[i]):
+		if b == D.B.ROAD or b == D.B.GATE:
+			c = Color(0.2, 0.2, 0.23, 0.5)
+		elif b == D.B.PARKING:
+			c = Color(0.86, 0.86, 0.84, 0.5) if (n == 4 and lx == 0) else Color(0.31, 0.31, 0.35, 0.5)
+		elif b == D.B.TRAIL:
+			var grade: int = world.trail_grade[i]
+			var pc: Color = [Color(0.4, 0.31, 0.2), Color(0.5, 0.37, 0.23), Color(0.6, 0.59, 0.55), Color(0.27, 0.27, 0.3), Color(0.43, 0.3, 0.18)][grade]
+			if n == 1:
+				if grade != 0:
+					c = c.lerp(pc, 0.6)
+			else:
+				var mid_x := lx == 1 or lx == 2
+				var mid_z := lz == 1 or lz == 2
+				if grade == 0 or grade == 4:
+					mid_x = lx == 1
+					mid_z = lz == 1
+				var on := mid_x and mid_z
+				if not on and mid_x:
+					on = _walkable(x, y - 1) if lz < 2 else _walkable(x, y + 1)
+				if not on and mid_z:
+					on = _walkable(x - 1, y) if lx < 2 else _walkable(x + 1, y)
+				if on and grade == 0:
+					on = D.hash2(x * 4 + lx, y * 4 + lz, 9) > 0.3 # broken, half-grown-over
+				if on:
+					c = pc
+		else:
+			c = c.lerp(Color(0.45, 0.35, 0.23), 0.45) # trodden ground around a building
+		c.a = 0.5
+	var v := 0.93 + 0.14 * D.hash2(x * n + lx, y * n + lz, 31)
+	return Color(c.r * v, c.g * v, c.b * v, 0.5)
+
+
+func _walkable(x: int, y: int) -> bool:
+	if not World.inb(x, y):
+		return false
+	var b := world.build[y * World.W + x]
+	return b == D.B.TRAIL or b == D.B.ROAD or b == D.B.PARKING or b == D.B.GATE
+
+
+## Block-world ground for a rectangle of tiles, `n` blocks to a tile edge:
+## a flat top for every block, and a wall wherever its neighbour is lower.
+func _voxel_mesh(tx0: int, ty0: int, tx1: int, ty1: int, n: int) -> ArrayMesh:
+	var inv := 1.0 / n
+	var cw := (tx1 - tx0) * n
+	var ch := (ty1 - ty0) * n
+	var sw := cw + 2
+	var hs := PackedFloat32Array()
+	hs.resize(sw * (ch + 2))
+	var maxx := World.W - 0.001
+	var maxz := World.H - 0.001
+	for cz in range(-1, ch + 1):
+		for cx in range(-1, cw + 1):
+			hs[(cz + 1) * sw + cx + 1] = snappedf(_smooth(clampf(tx0 + (cx + 0.5) * inv, 0.0, maxx), clampf(ty0 + (cz + 0.5) * inv, 0.0, maxz)), 0.25)
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	var dirt := Color(0.36, 0.26, 0.17, 0.5)
+	var stone := Color(0.43, 0.42, 0.41, 0.5)
+	var k := 0
+	for cz in ch:
+		var ty := ty0 + cz / n
+		var z0 := ty0 + cz * inv
+		var z1 := z0 + inv
+		for cx in cw:
+			var tx := tx0 + cx / n
+			var h := hs[(cz + 1) * sw + cx + 1]
+			var x0 := tx0 + cx * inv
+			var x1 := x0 + inv
+			var top := _vox_top(tx, ty, cx % n, cz % n, n)
+			verts.append(Vector3(x0, h, z0)); verts.append(Vector3(x1, h, z0)); verts.append(Vector3(x1, h, z1)); verts.append(Vector3(x0, h, z1))
+			for q in 4:
+				norms.append(Vector3.UP)
+				cols.append(top)
+			idx.append(k); idx.append(k + 1); idx.append(k + 2); idx.append(k); idx.append(k + 2); idx.append(k + 3)
+			k += 4
+			# walls down to lower neighbours
+			var ter := world.terrain[ty * World.W + tx]
+			var side := stone if (ter == D.T.ROCK or ter == D.T.PEAK) else (Color(top.r * 0.8, top.g * 0.8, top.b * 0.8, 0.5) if (ter == D.T.SAND or world.biome[ty * World.W + tx] == D.BIOME.DESERT) else dirt)
+			var hw := hs[(cz + 1) * sw + cx]
+			if hw < h:
+				verts.append(Vector3(x0, h, z0)); verts.append(Vector3(x0, h, z1)); verts.append(Vector3(x0, hw, z1)); verts.append(Vector3(x0, hw, z0))
+				for q in 4:
+					norms.append(Vector3.LEFT)
+					cols.append(side)
+				idx.append(k); idx.append(k + 1); idx.append(k + 2); idx.append(k); idx.append(k + 2); idx.append(k + 3)
+				k += 4
+			var he := hs[(cz + 1) * sw + cx + 2]
+			if he < h:
+				verts.append(Vector3(x1, h, z1)); verts.append(Vector3(x1, h, z0)); verts.append(Vector3(x1, he, z0)); verts.append(Vector3(x1, he, z1))
+				for q in 4:
+					norms.append(Vector3.RIGHT)
+					cols.append(side)
+				idx.append(k); idx.append(k + 1); idx.append(k + 2); idx.append(k); idx.append(k + 2); idx.append(k + 3)
+				k += 4
+			var hn := hs[cz * sw + cx + 1]
+			if hn < h:
+				verts.append(Vector3(x1, h, z0)); verts.append(Vector3(x0, h, z0)); verts.append(Vector3(x0, hn, z0)); verts.append(Vector3(x1, hn, z0))
+				for q in 4:
+					norms.append(Vector3.FORWARD)
+					cols.append(side)
+				idx.append(k); idx.append(k + 1); idx.append(k + 2); idx.append(k); idx.append(k + 2); idx.append(k + 3)
+				k += 4
+			var hso := hs[(cz + 2) * sw + cx + 1]
+			if hso < h:
+				verts.append(Vector3(x0, h, z1)); verts.append(Vector3(x1, h, z1)); verts.append(Vector3(x1, hso, z1)); verts.append(Vector3(x0, hso, z1))
+				for q in 4:
+					norms.append(Vector3.BACK)
+					cols.append(side)
+				idx.append(k); idx.append(k + 1); idx.append(k + 2); idx.append(k); idx.append(k + 2); idx.append(k + 3)
+				k += 4
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = norms
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return mesh
+
+
 func _terrain_mesh(cx: int, cy: int) -> ArrayMesh:
+	if voxel:
+		return _voxel_mesh(cx * CH, cy * CH, mini(World.W, (cx + 1) * CH), mini(World.H, (cy + 1) * CH), 1)
 	var gx0 := cx * CH * SUB
 	var gy0 := cy * CH * SUB
 	var gx1 := mini(World.W, (cx + 1) * CH) * SUB
@@ -1265,11 +1476,19 @@ func _fill(mm: MultiMesh, xforms: Array, colors: Array) -> void:
 
 
 func _xf(x: float, z: float, s: float, yaw: float, sink: float = 0.0, squash: float = 1.0) -> Transform3D:
+	if voxel:
+		# everything sits square on the block grid
+		x = floorf(x * 4.0) * 0.25 + 0.125
+		z = floorf(z * 4.0) * 0.25 + 0.125
+		s = maxf(0.5, snappedf(s, 0.25))
+		return Transform3D(Basis(Vector3.UP, roundf(yaw / (PI * 0.5)) * PI * 0.5).scaled(Vector3(s, s, s)), Vector3(x, height_at(x, z), z))
 	return Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s, s * squash, s)), Vector3(x, height_at(x, z) - sink, z))
 
 
 func _conifer_color(hh: float) -> Color:
 	var cc := Color("15382a").lerp(Color("2a573c"), hh)
+	if voxel:
+		cc = Color("2c6b3a").lerp(Color("4a9150"), hh) # brighter, flatter greens suit the blocks
 	if season == 3:
 		cc = cc.lerp(Color("dfe8ec"), 0.5)
 	return cc
@@ -1310,7 +1529,7 @@ func _rebuild_region(key: Vector2i, tr: bool) -> void:
 			elif bio == D.BIOME.ALPINE:
 				blades = mini(blades, 8)
 				blade_h = 0.6
-			if blades > 0 and cv:
+			if blades > 0 and cv and not voxel:
 				var ground_col := tile_color(i)
 				var straw := Color("8a7f4a") if bio != D.BIOME.DESERT else Color("a39a66")
 				for k in blades:
@@ -1350,7 +1569,7 @@ func _rebuild_region(key: Vector2i, tr: bool) -> void:
 					if not own_trunk:
 						out.trunk[0].append(xf)
 					if kind != 1:
-						if not own_trunk: out.trunk[1].append(Color.WHITE)
+						if not own_trunk: out.trunk[1].append(Color("6a4c33") if voxel else Color.WHITE)
 						out[mesh_key][0].append(xf)
 						out[mesh_key][1].append(_conifer_color(D.hash2(x, y, 12 + k)))
 						if out.has(HD[mesh_key]):
@@ -1358,7 +1577,7 @@ func _rebuild_region(key: Vector2i, tr: bool) -> void:
 							out[HD[mesh_key]][1].append(Color.WHITE)
 					else:
 						# aspens have pale bark
-						if not own_trunk: out.trunk[1].append(Color(2.6, 2.5, 2.3) if bio != D.BIOME.DESERT else Color.WHITE)
+						if not own_trunk: out.trunk[1].append((Color(0.9, 0.9, 0.84) if bio != D.BIOME.DESERT else Color("7a5a3a")) if voxel else (Color(2.6, 2.5, 2.3) if bio != D.BIOME.DESERT else Color.WHITE))
 						out.leaf[0].append(xf)
 						var pal: Array = leaf_pal[season]
 						var col: Color = pal[0].lerp(pal[1], D.hash2(x, y, 12 + k))
@@ -1513,6 +1732,8 @@ func _sync_structures() -> void:
 		mi.mesh = ext if ext != null else Models.structure(kind)
 		if ext == null:
 			mi.material_override = mat
+			if voxel:
+				mi.scale = Vector3.ONE * 1.35 # people are drawn larger in the block world
 		else:
 			mi.transform = Models.fit(ext, EXT_WIDTH.get(kind, sz.x * 0.9), true)
 		holder.add_child(mi)
